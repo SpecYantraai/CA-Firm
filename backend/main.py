@@ -3,11 +3,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, text
-import os, pathlib, time
+import os, pathlib, threading, time
 
 from app.core.config import settings
 from app.core.database import Base, engine
 from app.api.v1.router import api_router
+from app.models.models import Engagement
+from app.services import engagement_bin
+from app.services.events import emit_event
 
 # Create tables
 Base.metadata.create_all(bind=engine)
@@ -25,6 +28,10 @@ def ensure_schema_updates():
         "engagements": {
             "is_small_entity": "TINYINT(1) DEFAULT 0",
             "workflow_override": "TINYINT(1) DEFAULT 0",
+            "deleted_at": "DATETIME NULL",
+            "deleted_by": "VARCHAR(36) NULL",
+            "delete_reason": "TEXT NULL",
+            "purge_after": "DATETIME NULL",
         },
         "engagement_users": {
             "role": "VARCHAR(50) DEFAULT 'Preparer'",
@@ -56,6 +63,41 @@ def ensure_schema_updates():
             """))
 
 ensure_schema_updates()
+
+
+def run_bin_auto_purge_once():
+    from app.core.database import SessionLocal
+    from datetime import datetime
+
+    with SessionLocal() as db:
+        rows = db.query(Engagement).filter(
+            Engagement.deleted_at != None,
+            Engagement.purge_after != None,
+            Engagement.purge_after <= datetime.utcnow(),
+        ).all()
+        for eng in rows:
+            summary = engagement_bin.hard_delete_engagement(db, eng, dry_run=False)
+            emit_event(
+                db,
+                "engagement.purged",
+                None,
+                "system",
+                engagement_id=summary.engagement_id,
+                payload={"source": "auto-purge", "file_paths_deleted": summary.file_paths_deleted, "bytes_reclaimed": summary.bytes_reclaimed},
+            )
+        db.commit()
+
+
+def start_bin_auto_purge_scheduler():
+    def worker():
+        while True:
+            try:
+                run_bin_auto_purge_once()
+            except Exception as exc:
+                print(f"[BinPurge] job failed: {exc}")
+            time.sleep(3600)
+
+    threading.Thread(target=worker, daemon=True, name="engagement-bin-purge").start()
 
 # Create upload dir
 pathlib.Path(settings.FILE_STORAGE_PATH).mkdir(parents=True, exist_ok=True)
@@ -176,6 +218,11 @@ def seed_admin():
         print(f"Seed error: {e}")
     finally:
         db.close()
+
+
+@app.on_event("startup")
+def start_background_jobs():
+    start_bin_auto_purge_scheduler()
 
 if __name__ == "__main__":
     import uvicorn

@@ -177,8 +177,18 @@ export function useScrollFades(ref) {
 }
 
 /** Scrollable container with themed thin auto-hiding scrollbar + top/bottom scroll shadows. */
-export function ScrollArea({ as: Tag = 'div', className = '', children, ...rest }) {
+export function ScrollArea({ as: Tag = 'div', className = '', children, scrollRef = null, ...rest }) {
   const ref = useRef(null);
   useScrollFades(ref);
+
+  useEffect(() => {
+    if (!scrollRef) return;
+    if (typeof scrollRef === 'function') {
+      scrollRef(ref.current);
+      return;
+    }
+    scrollRef.current = ref.current;
+  }, [scrollRef]);
+
   return <Tag ref={ref} className={`scroll-area ${className}`} {...rest}>{children}</Tag>;
 }

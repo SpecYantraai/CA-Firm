@@ -15,6 +15,8 @@ import SearchPage from './pages/SearchPage';
 import UsersPage from './pages/UsersPage';
 import AgentConfigurationPage from './pages/AgentConfigurationPage';
 import DesignSystemPage from './pages/DesignSystemPage';
+import NotificationsPage from './pages/NotificationsPage';
+import ReviewsQueuePage from './pages/ReviewsQueuePage';
 // Account workspace (all users)
 import AccountLayout from './pages/account/AccountLayout';
 import AccountProfile from './pages/account/AccountProfile';
@@ -30,6 +32,7 @@ import FirmProfile from './pages/settings/FirmProfile';
 import RolesPermissions from './pages/settings/RolesPermissions';
 import EngagementTemplates from './pages/settings/EngagementTemplates';
 import Retention from './pages/settings/Retention';
+import EngagementBin from './pages/settings/EngagementBin';
 import DocumentEditorSettings from './pages/settings/DocumentEditorSettings';
 import StorageSettings from './pages/settings/StorageSettings';
 import NumberingSettings from './pages/settings/NumberingSettings';
@@ -37,6 +40,7 @@ import AiStatus from './pages/settings/AiStatus';
 import SessionsPolicy from './pages/settings/SessionsPolicy';
 import AuditTrailExport from './pages/settings/AuditTrailExport';
 import SignOffRules from './pages/settings/SignOffRules';
+import { UIPreferencesProvider } from './preferences';
 import './index.css';
 import './theme.css';
 import './ui.css';
@@ -99,8 +103,9 @@ function RequireAdmin({ children }) {
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Toaster
+    <UIPreferencesProvider>
+      <BrowserRouter>
+        <Toaster
         position="top-right"
         toastOptions={{
           duration: 3500,
@@ -109,13 +114,15 @@ export default function App() {
           error: { iconTheme: { primary:'#d03545',secondary:'#fff' } },
         }}
       />
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route element={<Shell />}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<Shell />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/engagements" element={<EngagementsPage />} />
           <Route path="/engagements/:id" element={<EngagementDetailPage />} />
           <Route path="/search" element={<SearchPage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
+          <Route path="/reviews" element={<ReviewsQueuePage />} />
           <Route path="/users" element={<UsersPage />} />
           <Route path="/design-system" element={<DesignSystemPage />} />
 
@@ -139,6 +146,7 @@ export default function App() {
             <Route path="roles" element={<RolesPermissions />} />
             <Route path="templates" element={<EngagementTemplates />} />
             <Route path="retention" element={<Retention />} />
+            <Route path="bin" element={<EngagementBin />} />
             <Route path="documents/editor" element={<DocumentEditorSettings />} />
             <Route path="documents/storage" element={<StorageSettings />} />
             <Route path="documents/numbering" element={<NumberingSettings />} />
@@ -148,9 +156,10 @@ export default function App() {
             <Route path="security/signoff" element={<SignOffRules />} />
           </Route>
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
-      </Routes>
-    </BrowserRouter>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </UIPreferencesProvider>
   );
 }

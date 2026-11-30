@@ -1,0 +1,42 @@
+{
+  "safety": "Use localhost mock server only. Do not use external/internal real hosts.",
+  "cases": [
+    {
+      "id": "valid_editor_host",
+      "url": "http://127.0.0.1:18080/valid/document",
+      "expected_current": "Accepted path candidate"
+    },
+    {
+      "id": "different_host",
+      "url": "http://127.0.0.1:18081/foreign/document",
+      "expected_current": "May be fetched unless restricted upstream"
+    },
+    {
+      "id": "redirect_other_host",
+      "url": "http://127.0.0.1:18080/redirect-foreign",
+      "expected_current": "urllib may follow redirect"
+    },
+    {
+      "id": "private_ip_literal",
+      "url": "http://127.0.0.1:18080/private-ip-simulated",
+      "expected_current": "Localhost simulation only"
+    },
+    {
+      "id": "oversized_response",
+      "url": "http://127.0.0.1:18080/oversized",
+      "expected_current": "No explicit callback-size precheck"
+    },
+    {
+      "id": "slow_response",
+      "url": "http://127.0.0.1:18080/slow",
+      "expected_current": "Subject to urlopen timeout"
+    }
+  ],
+  "recommended_controls": [
+    "Allow-list callback download host to configured editor host",
+    "Reject private/loopback/link-local or non-allow-listed hosts",
+    "Disallow redirects to different hosts",
+    "Stream with strict byte limit and read timeout",
+    "Validate content type and expected extension policy"
+  ]
+}

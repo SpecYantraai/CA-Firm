@@ -1,0 +1,1 @@
+No folder file-import endpoint found; folder operations are create/rename/delete metadata only.

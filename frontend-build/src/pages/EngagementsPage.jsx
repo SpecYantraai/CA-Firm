@@ -1,12 +1,13 @@
 /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
-import { useEffect, useState, useMemo, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { engApi } from '../api';
 import { useAuthStore, useAppStore } from '../store';
+import { usePersistentState } from '../preferences';
 import { formatDate, statusBadgeClass, engagementTypeName, getErrorMessage, ENGAGEMENT_TYPES } from '../utils';
 import {
   Plus, FolderOpen, Search, X, Building2, CalendarDays,
-  ShieldCheck, Archive, RotateCcw, ArrowRight, Clock3, LayoutGrid, List
+  ShieldCheck, Archive, RotateCcw, ArrowRight, Clock3, LayoutGrid, List, AlertTriangle
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -104,24 +105,146 @@ function CreateEngagementModal({ onClose, onCreated }) {
   );
 }
 
+function DeleteToBinModal({ engagement, onClose, onDeleted }) {
+  const [reason, setReason] = useState('');
+  const [clientName, setClientName] = useState('');
+  const [confirmSensitiveDelete, setConfirmSensitiveDelete] = useState(false);
+  const [needsSensitiveConfirm, setNeedsSensitiveConfirm] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const canSubmit = reason.trim().length > 2 && clientName.trim().length > 0;
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!canSubmit || loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      await engApi.deleteToBin(engagement.engagement_id, {
+        reason: reason.trim(),
+        confirm_client_name: clientName.trim(),
+        confirm_sensitive_delete: confirmSensitiveDelete,
+      });
+      onDeleted({ reason: reason.trim() });
+    } catch (err) {
+      const code = err?.response?.data?.detail?.code;
+      if (code === 'SENSITIVE_DELETE_CONFIRM_REQUIRED') {
+        setNeedsSensitiveConfirm(true);
+        setError('This engagement has approved or signed-off artifacts. Enable the extra confirmation to continue.');
+      } else {
+        setError(getErrorMessage(err));
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay">
+      <div className="modal modal-md">
+        <div className="modal-header">
+          <span className="modal-title">Move Engagement To Bin</span>
+          <button className="btn btn-icon btn-ghost" onClick={onClose}><X size={16}/></button>
+        </div>
+        <form onSubmit={submit}>
+          <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="info-strip" style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+              <AlertTriangle size={15} style={{ marginTop: 2, flexShrink: 0 }} />
+              <span>
+                This action moves the engagement to the Bin. It will be hidden from non-admin users until restored or purged.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Reason for deletion</label>
+              <textarea
+                className="input"
+                rows={3}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Document why this engagement is being removed"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">
+                Type client name exactly: <strong>{engagement.client_name}</strong>
+              </label>
+              <input
+                className="input"
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                placeholder="Enter exact client name"
+                required
+              />
+            </div>
+
+            {needsSensitiveConfirm && (
+              <label className="check-control" style={{ border: '1px solid var(--amber-border)', borderRadius: 'var(--r-md)', padding: 10 }}>
+                <input
+                  type="checkbox"
+                  checked={confirmSensitiveDelete}
+                  onChange={(e) => setConfirmSensitiveDelete(e.target.checked)}
+                />
+                <span>
+                  <strong>Confirm sensitive delete</strong>
+                  <small>This engagement includes approved/signed history. I understand this requires extra caution.</small>
+                </span>
+              </label>
+            )}
+
+            {error && <div className="field-help is-error">{error}</div>}
+          </div>
+
+          <div className="modal-footer">
+            <button type="button" className="btn btn-outline" onClick={onClose} disabled={loading}>Cancel</button>
+            <button
+              type="submit"
+              className="btn btn-danger"
+              disabled={loading || !canSubmit || (needsSensitiveConfirm && !confirmSensitiveDelete)}
+            >
+              {loading ? 'Moving...' : 'Move To Bin'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export default function EngagementsPage() {
   const user = useAuthStore(s => s.user);
   const { setCurrentEngagement } = useAppStore();
+  const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [engagements, setEngagements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [showCreate, setShowCreate] = useState(searchParams.get('create') === '1');
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [fyFilter, setFyFilter] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
-  const [sort, setSort] = useState('recent');
-  const [view, setView] = useState('grid');
+  const prefScope = useMemo(() => ({ type: 'page', page: 'engagements' }), []);
+  const [search, setSearch] = usePersistentState('search', '', { scope: prefScope, session: true, sync: false, validate: (value) => typeof value === 'string' });
+  const [statusFilter, setStatusFilter] = usePersistentState('statusFilter', '', { scope: prefScope, sync: true, validate: (value) => typeof value === 'string' });
+  const [fyFilter, setFyFilter] = usePersistentState('fyFilter', '', { scope: prefScope, sync: true, validate: (value) => typeof value === 'string' });
+  const [typeFilter, setTypeFilter] = usePersistentState('typeFilter', '', { scope: prefScope, sync: true, validate: (value) => typeof value === 'string' });
+  const [sort, setSort] = usePersistentState('sort', 'recent', {
+    scope: prefScope,
+    sync: true,
+    enum: ['recent', 'oldest', 'client-asc', 'client-desc', 'fy-desc'],
+  });
+  const [view, setView] = usePersistentState('view', 'grid', {
+    scope: prefScope,
+    sync: true,
+    enum: ['grid', 'table'],
+  });
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const hydratedFromUrlRef = useRef(false);
 
   const canCreate = ['Audit Manager', 'Partner', 'Admin'].includes(user?.role);
   const isPartner = user?.role === 'Partner';
+  const isAdmin = user?.role === 'Admin';
 
   const load = useCallback(async () => {
     setLoading(true); setError(false);
@@ -144,6 +267,58 @@ export default function EngagementsPage() {
     }
   }, [searchParams, canCreate, setSearchParams]);
 
+  useEffect(() => {
+    if (hydratedFromUrlRef.current) return;
+    hydratedFromUrlRef.current = true;
+
+    const nextView = searchParams.get('v');
+    const nextSort = searchParams.get('sort');
+    const nextStatus = searchParams.get('status');
+    const nextFy = searchParams.get('fy');
+    const nextType = searchParams.get('type');
+    const nextSearch = searchParams.get('q');
+
+    if (nextView === 'grid' || nextView === 'table') setView(nextView);
+    if (['recent', 'oldest', 'client-asc', 'client-desc', 'fy-desc'].includes(nextSort || '')) setSort(nextSort);
+    if (nextStatus) setStatusFilter(nextStatus);
+    if (nextFy) setFyFilter(nextFy);
+    if (nextType) setTypeFilter(nextType);
+    if (nextSearch) setSearch(nextSearch);
+  }, [searchParams, setFyFilter, setSearch, setSort, setStatusFilter, setTypeFilter, setView]);
+
+  useEffect(() => {
+    if (!hydratedFromUrlRef.current) return;
+    const params = new URLSearchParams(location.search);
+    const put = (k, v, defaultValue = '') => {
+      if (!v || v === defaultValue) params.delete(k);
+      else params.set(k, v);
+    };
+
+    put('v', view, 'grid');
+    put('sort', sort, 'recent');
+    put('status', statusFilter, '');
+    put('fy', fyFilter, '');
+    put('type', typeFilter, '');
+    put('q', search, '');
+
+    const next = params.toString();
+    const current = location.search.startsWith('?') ? location.search.slice(1) : location.search;
+    if (next !== current) setSearchParams(params, { replace: true });
+  }, [view, sort, statusFilter, fyFilter, typeFilter, search, location.search, setSearchParams]);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      const target = event.target;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey && event.key.toLowerCase() === 'v') {
+        event.preventDefault();
+        setView(prev => (prev === 'grid' ? 'table' : 'grid'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setView]);
+
   const openEngagement = (eng) => {
     setCurrentEngagement(eng);
     navigate(`/engagements/${eng.engagement_id}`);
@@ -158,6 +333,32 @@ export default function EngagementsPage() {
     catch (err) { toast.error(getErrorMessage(err)); }
   };
 
+  const handleDeletedToBin = async (eng) => {
+    setDeleteTarget(null);
+    toast((t) => (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span>Engagement moved to Bin.</span>
+        <button
+          className="btn btn-outline btn-xs"
+          onClick={async () => {
+            try {
+              await engApi.restoreFromBin(eng.engagement_id);
+              toast.success('Engagement restored');
+              load();
+            } catch (err) {
+              toast.error(getErrorMessage(err));
+            } finally {
+              toast.dismiss(t.id);
+            }
+          }}
+        >
+          Undo
+        </button>
+      </div>
+    ), { duration: 6000 });
+    load();
+  };
+
   const fyOptions = useMemo(
     () => [...new Set(engagements.map(e => e.financial_year).filter(Boolean))].sort().reverse(),
     [engagements]
@@ -165,7 +366,7 @@ export default function EngagementsPage() {
   const activeCount = useMemo(() => engagements.filter(e => e.status === 'Active').length, [engagements]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = String(search || '').trim().toLowerCase();
     const list = engagements.filter(e =>
       (!q || e.client_name?.toLowerCase().includes(q)) &&
       (!statusFilter || e.status === statusFilter) &&
@@ -184,6 +385,23 @@ export default function EngagementsPage() {
   }, [engagements, search, statusFilter, fyFilter, typeFilter, sort]);
 
   const clearFilters = () => { setSearch(''); setStatusFilter(''); setFyFilter(''); setTypeFilter(''); };
+  const resetView = () => {
+    setSearch('');
+    setStatusFilter('');
+    setFyFilter('');
+    setTypeFilter('');
+    setSort('recent');
+    setView('grid');
+  };
+
+  const customizedCount = [
+    String(search || '').trim() ? 1 : 0,
+    statusFilter ? 1 : 0,
+    fyFilter ? 1 : 0,
+    typeFilter ? 1 : 0,
+    sort !== 'recent' ? 1 : 0,
+    view !== 'grid' ? 1 : 0,
+  ].reduce((a, b) => a + b, 0);
 
   const flags = (eng) => (
     <>
@@ -200,6 +418,13 @@ export default function EngagementsPage() {
         <CreateEngagementModal
           onClose={() => setShowCreate(false)}
           onCreated={(eng) => { setShowCreate(false); load(); openEngagement(eng); }}
+        />
+      )}
+      {deleteTarget && (
+        <DeleteToBinModal
+          engagement={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={() => handleDeletedToBin(deleteTarget)}
         />
       )}
 
@@ -243,9 +468,24 @@ export default function EngagementsPage() {
         </select>
         <div className="toolbar-sep" />
         <span className="toolbar-count">{filtered.length} shown</span>
-        <div className="segmented" role="group" aria-label="View mode">
-          <button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')} aria-pressed={view === 'grid'}><LayoutGrid size={14} /> Grid</button>
-          <button className={view === 'table' ? 'active' : ''} onClick={() => setView('table')} aria-pressed={view === 'table'}><List size={14} /> Table</button>
+        {customizedCount > 0 && (
+          <span className="toolbar-count" style={{ color: 'var(--brand)' }}>
+            Customized view · {customizedCount} active · <button className="btn btn-ghost btn-xs" onClick={resetView}>Reset</button>
+          </span>
+        )}
+        <div
+          className="segmented"
+          role="radiogroup"
+          aria-label="View mode"
+          onKeyDown={(event) => {
+            if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+            event.preventDefault();
+            if (event.key === 'ArrowLeft') setView('grid');
+            if (event.key === 'ArrowRight') setView('table');
+          }}
+        >
+          <button role="radio" aria-checked={view === 'grid'} className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')} aria-pressed={view === 'grid'}><LayoutGrid size={14} /> Grid</button>
+          <button role="radio" aria-checked={view === 'table'} className={view === 'table' ? 'active' : ''} onClick={() => setView('table')} aria-pressed={view === 'table'}><List size={14} /> Table</button>
         </div>
       </div>
 
@@ -311,6 +551,7 @@ export default function EngagementsPage() {
                 <button className="btn btn-primary btn-sm" onClick={() => openEngagement(eng)}>Open engagement <ArrowRight size={13} /></button>
                 {isPartner && eng.status === 'Active' && <button className="btn btn-outline btn-sm" onClick={() => archive(eng)}><Archive size={13} /> Archive</button>}
                 {isPartner && eng.status === 'Archived' && <button className="btn btn-outline btn-sm" onClick={() => reopen(eng)}><RotateCcw size={13} /> Reopen</button>}
+                {isAdmin && <button className="btn btn-outline btn-sm" onClick={() => setDeleteTarget(eng)}>Move to Bin</button>}
               </div>
             </article>
           ))}
@@ -343,6 +584,7 @@ export default function EngagementsPage() {
                         <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
                           {isPartner && eng.status === 'Active' && <button className="icon-btn tip" data-tip="Archive" onClick={() => archive(eng)}><Archive size={15} /></button>}
                           {isPartner && eng.status === 'Archived' && <button className="icon-btn tip" data-tip="Reopen" onClick={() => reopen(eng)}><RotateCcw size={15} /></button>}
+                          {isAdmin && <button className="icon-btn tip" data-tip="Move to Bin" onClick={() => setDeleteTarget(eng)}><Archive size={15} /></button>}
                           <button className="icon-btn tip" data-tip="Open" onClick={() => openEngagement(eng)}><ArrowRight size={15} /></button>
                         </div>
                       </td>

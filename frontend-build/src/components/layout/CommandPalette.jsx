@@ -55,6 +55,15 @@ export default function CommandPalette() {
     if (canCreate) {
       list.push({ group: 'Actions', icon: Plus, label: 'New engagement', run: () => { navigate('/engagements?create=1'); setOpen(false); } });
     }
+    if (currentEngagement) {
+      list.push(
+        { group: 'Actions', icon: Bot, label: 'Run risk assessment', run: () => { navigate(`/engagements/${currentEngagement.engagement_id}`); setOpen(false); } },
+        { group: 'Actions', icon: FileText, label: 'Upload to 2001', run: () => { navigate(`/engagements/${currentEngagement.engagement_id}`); setOpen(false); } },
+      );
+    }
+    if (isAdmin) {
+      list.push({ group: 'Actions', icon: FolderOpen, label: 'Open Bin', run: () => { navigate('/settings/bin'); setOpen(false); } });
+    }
     list.push(
       { group: 'Actions', icon: theme === 'dark' ? Sun : Moon, label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
       { group: 'Actions', icon: LogOut, label: 'Sign out', run: () => { logout(); navigate('/login'); setOpen(false); } },

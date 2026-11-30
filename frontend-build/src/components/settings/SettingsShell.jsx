@@ -1,11 +1,14 @@
 import { Info } from 'lucide-react';
 
 /** Consistent header + optional status note wrapper for settings sections. */
-export default function SettingsShell({ title, description, note, children }) {
+export default function SettingsShell({ title, description, note, comingSoon = false, children }) {
   return (
     <div className="settings-section">
       <header className="section-head">
-        <h1>{title}</h1>
+        <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {title}
+          {comingSoon && <span className="badge badge-amber">Coming soon</span>}
+        </h1>
         {description && <p>{description}</p>}
       </header>
       {children}

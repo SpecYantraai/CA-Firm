@@ -23,6 +23,8 @@ export default function AppearanceSwitch({ compact = false }) {
           type="button"
           role="radio"
           aria-checked={mode === value}
+          aria-label={`Switch appearance to ${label}`}
+          title={`Switch to ${label} mode`}
           className={mode === value ? 'active' : ''}
           onClick={() => setMode(value)}
         >

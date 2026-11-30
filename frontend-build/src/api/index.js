@@ -1,13 +1,24 @@
 import axios from 'axios';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
 const api = axios.create({ baseURL: API_BASE, timeout: 60000 });
+
+function clearPersistedAuth() {
+  localStorage.removeItem('specentra_token');
+  localStorage.removeItem('specentra_auth');
+}
+
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('specentra_token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 api.interceptors.response.use((res) => res, (err) => {
-  if (err.response?.status === 401 && err.config?.url !== '/auth/login') { localStorage.removeItem('specentra_token'); window.location.href = '/login'; }
+  if (err.response?.status === 401 && err.config?.url !== '/auth/login') {
+    clearPersistedAuth();
+    if (window.location.pathname !== '/login') {
+      window.location.replace('/login');
+    }
+  }
   return Promise.reject(err);
 });
 export default api;
@@ -23,9 +34,14 @@ export const engApi = {
   get: (id) => api.get(`/engagements/${id}`),
   create: (data) => api.post('/engagements', data),
   archive: (id) => api.patch(`/engagements/${id}/archive`),
+  deleteToBin: (id, data) => api.patch(`/engagements/${id}/delete`, data),
   reopen: (id) => api.patch(`/engagements/${id}/reopen`),
+  binList: (params) => api.get('/engagements/admin/bin', { params }),
+  restoreFromBin: (id) => api.post(`/engagements/${id}/restore`),
+  purgeFromBin: (id, data) => api.delete(`/engagements/${id}/purge`, { data }),
+  runBinPurge: (dryRun = true) => api.post('/engagements/admin/bin/purge-run', null, { params: { dry_run: dryRun } }),
   rollforward: (id, data) => api.post(`/engagements/${id}/rollforward`, data),
-  toggleWorkflowOverride: (id) => api.patch(`/engagements/${id}/toggle-workflow-override`),
+  toggleWorkflowOverride: (id, reason) => api.patch(`/engagements/${id}/toggle-workflow-override`, { reason }),
   closureChecklist: (id) => api.get(`/engagements/${id}/closure-checklist`),
   qualityChecks: (id) => api.get(`/engagements/${id}/quality-checks`),
   clientRequests: (id, params) => api.get(`/engagements/${id}/client-requests`, { params }),
@@ -94,9 +110,13 @@ export const settingsApi = {
   editor: () => api.get('/settings/editor'),
   updateEditor: (data) => api.patch('/settings/editor', data),
   editorProviders: () => api.get('/settings/editor/providers'),
+  firmProfile: () => api.get('/settings/firm-profile'),
+  updateFirmProfile: (data) => api.put('/settings/firm-profile', data),
   agentModel: () => api.get('/settings/ai-agents'),
   updateAgentModel: data => api.put('/settings/ai-agents', data),
   testAgentModel: data => api.post('/settings/ai-agents/test', data, { timeout: 45000 }),
+  getBinRetention: () => api.get('/settings/retention/bin'),
+  updateBinRetention: (days) => api.patch('/settings/retention/bin', { days }),
 };
 
 export const riskAgentApi = {
@@ -106,4 +126,17 @@ export const riskAgentApi = {
   save: (id, operation, data) => api.post(`/engagements/${id}/risk-agent/${operation}`, data, { timeout: 150000 }),
   upload: (id, data) => api.post(`/engagements/${id}/risk-agent/financials`, data, { timeout: 150000 }),
   export: id => api.get(`/engagements/${id}/risk-agent/export`, { responseType: 'blob' }),
+};
+
+export const notificationApi = {
+  list: (params) => api.get('/notifications', { params }),
+  counts: () => api.get('/notifications/unread-count'),
+  markRead: (notification_id) => api.patch(`/notifications/${notification_id}/read`),
+  markAllRead: (onlyNeedsAction = false) => api.post('/notifications/read-all', null, { params: { only_needs_action: onlyNeedsAction } }),
+};
+
+export const preferencesApi = {
+  list: () => api.get('/preferences'),
+  patch: (items) => api.patch('/preferences', { items }),
+  clear: (prefix) => api.delete('/preferences', { params: prefix ? { prefix } : undefined }),
 };

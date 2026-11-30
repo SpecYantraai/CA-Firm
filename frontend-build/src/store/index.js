@@ -52,7 +52,11 @@ export const useAuthStore = create(
     (set) => ({
       user: null, token: null, isAuthenticated: false,
       setAuth: (token, user) => { localStorage.setItem('specentra_token', token); set({ token, user, isAuthenticated: true }); },
-      logout: () => { localStorage.removeItem('specentra_token'); set({ user:null, token:null, isAuthenticated:false }); },
+      logout: () => {
+        localStorage.removeItem('specentra_token');
+        localStorage.removeItem('specentra_auth');
+        set({ user:null, token:null, isAuthenticated:false });
+      },
       updateUser: (user) => set({ user }),
     }),
     { name:'specentra_auth', partialize:(s) => ({ user:s.user, token:s.token, isAuthenticated:s.isAuthenticated }) }

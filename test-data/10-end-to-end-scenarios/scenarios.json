@@ -1,0 +1,27 @@
+{
+  "scenarios": [
+    {
+      "id": "e2e_wp_upload_replace_version",
+      "steps": [
+        "Upload synthetic WP file in 02-working-papers",
+        "Replace file with alternate extension fixture",
+        "Download version history and verify increment"
+      ]
+    },
+    {
+      "id": "e2e_client_request_mixed_extension",
+      "steps": [
+        "Create client request",
+        "Upload each mixed-extension file",
+        "Record current acceptance and recommended policy result"
+      ]
+    },
+    {
+      "id": "e2e_risk_agent_boundaries",
+      "steps": [
+        "Submit valid staged payload sequence",
+        "Submit min-1/max+1 payloads and assert validation errors"
+      ]
+    }
+  ]
+}

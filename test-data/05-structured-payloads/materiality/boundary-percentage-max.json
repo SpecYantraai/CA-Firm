@@ -1,0 +1,11 @@
+{
+  "revision": 0,
+  "turnover": 1,
+  "total_assets": 1,
+  "pbt": 1,
+  "benchmark": "Turnover",
+  "percentage": 10,
+  "custom_figure": null,
+  "final_figure": 1,
+  "justification": "ok"
+}

@@ -48,6 +48,10 @@ class Engagement(Base):
     archived_by = Column(String(36), nullable=True)
     reopened_at = Column(DateTime, nullable=True)
     reopened_by = Column(String(36), nullable=True)
+    deleted_at = Column(DateTime, nullable=True, index=True)
+    deleted_by = Column(String(36), nullable=True)
+    delete_reason = Column(Text, nullable=True)
+    purge_after = Column(DateTime, nullable=True, index=True)
 
 class EngagementUser(Base):
     __tablename__ = "engagement_users"
@@ -171,6 +175,23 @@ class EventLog(Base):
     engagement_id = Column(String(36), nullable=True)
     payload = Column(JSON, nullable=True)
 
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    notification_id = Column(String(36), primary_key=True, default=gen_uuid)
+    user_id = Column(String(36), ForeignKey("users.user_id"), nullable=False, index=True)
+    event_type = Column(String(100), nullable=False, index=True)
+    category = Column(String(40), nullable=False, default="general", index=True)
+    title = Column(String(255), nullable=False)
+    message = Column(Text, nullable=True)
+    engagement_id = Column(String(36), ForeignKey("engagements.engagement_id"), nullable=True, index=True)
+    action_url = Column(String(1000), nullable=True)
+    needs_action = Column(Boolean, default=False, index=True)
+    is_read = Column(Boolean, default=False, index=True)
+    read_at = Column(DateTime, nullable=True)
+    payload = Column(JSON, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), index=True)
+
 class WorkingPaperLink(Base):
     __tablename__ = "working_paper_links"
     link_id = Column(String(36), primary_key=True, default=gen_uuid)
@@ -182,6 +203,13 @@ class AppSetting(Base):
     __tablename__ = "app_settings"
     key = Column(String(100), primary_key=True)
     value = Column(Text, nullable=True)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class UserPreference(Base):
+    __tablename__ = "user_preferences"
+    user_id = Column(String(36), ForeignKey("users.user_id"), primary_key=True)
+    preferences = Column(JSON, nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 class FinalAuditArchive(Base):

@@ -1,16 +1,17 @@
 /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { engApi, folderApi, userApi, wpApi } from '../api';
+import { engApi, folderApi, userApi, wpApi, riskAgentApi } from '../api';
 import { useAuthStore, useAppStore } from '../store';
-import { statusBadgeClass, getErrorMessage, formatDate, formatDateTime, formatBytes, downloadBlob } from '../utils';
+import { usePersistentState } from '../preferences';
+import { statusBadgeClass, getErrorMessage, formatDate, formatDateTime, formatBytes, downloadBlob, humanizeSlug } from '../utils';
 import {
   ChevronDown, ChevronRight, Folder, FolderOpen, FileText, FileSpreadsheet,
-  FileImage, File as FileIcon, FolderPlus, Sparkles, Layers,
+  FileImage, File as FileIcon, FolderPlus, Sparkles,
   Upload, Plus, RotateCcw, Archive, CheckSquare, Activity,
   Lock, Unlock, Trash2, Send, ShieldAlert, AlertTriangle, CheckCircle2,
   PackageCheck, Download, PenLine, X, ClipboardList, Bell, MessageCircle,
-  Paperclip, CalendarClock, UserRound
+  Paperclip, CalendarClock, UserRound, Search
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import WPDetailPanel from '../components/wps/WPDetailPanel';
@@ -70,12 +71,56 @@ function wpProgress(wps) {
   return { total, finalised, inReview, pct: total ? Math.round((finalised / total) * 100) : 0 };
 }
 
-function FolderNode({ folder, depth = 0, engagementId, onSelectWP, onRefresh, archived, locked, selectedWpIds, onToggleWP }) {
-  const [open, setOpen] = useState(depth === 0);
+function wpStageBreakdown(wps) {
+  const total = wps.length || 0;
+  const buckets = {
+    notStarted: wps.filter((wp) => wp.review_status === 'Draft' && !wp.prepared_at).length,
+    prepared: wps.filter((wp) => wp.review_status === 'Draft' && wp.prepared_at).length,
+    inProgress: wps.filter((wp) => wp.review_status === 'Submitted').length,
+    reviewed: wps.filter((wp) => ['Under Review', 'Review Notes Raised'].includes(wp.review_status)).length,
+    approved: wps.filter((wp) => wp.review_status === 'Finalised').length,
+  };
+  const pct = (value) => (total ? Math.round((value / total) * 100) : 0);
+  return {
+    total,
+    ...buckets,
+    pct: {
+      notStarted: pct(buckets.notStarted),
+      prepared: pct(buckets.prepared),
+      inProgress: pct(buckets.inProgress),
+      reviewed: pct(buckets.reviewed),
+      approved: pct(buckets.approved),
+    },
+  };
+}
+
+function findWpById(treeData, wpId) {
+  if (!treeData || !wpId) return null;
+  const walkFolder = (folder) => {
+    for (const wp of folder.working_papers || []) {
+      if (wp.wp_id === wpId) return wp;
+    }
+    for (const child of folder.children || []) {
+      const found = walkFolder(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const section of Object.values(treeData)) {
+    for (const folder of section.folders || []) {
+      const found = walkFolder(folder);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function FolderNode({ folder, depth = 0, engagementId, onSelectWP, onRefresh, archived, locked, selectedWpIds, onToggleWP, isFolderOpen, onToggle }) {
   const [showUpload, setShowUpload] = useState(false);
   const [showCreateFolder, setShowCreateFolder] = useState(false);
   const user = useAuthStore(s => s.user);
   const canUpload = !archived && !locked && !['EQCR Reviewer'].includes(user?.role);
+  const open = isFolderOpen?.(folder.folder_id, depth) ?? (depth === 0);
 
   const indent = depth * 18;
   const childCount = (folder.children?.length || 0) + (folder.working_papers?.length || 0);
@@ -102,15 +147,30 @@ function FolderNode({ folder, depth = 0, engagementId, onSelectWP, onRefresh, ar
       )}
 
       {/* Folder row */}
-      <div className={`tree-folder-row folder-depth-${Math.min(depth, 2)}`} style={{ paddingLeft: 12 + indent }} onClick={() => setOpen(!open)}>
+      <div
+        className={`tree-folder-row folder-depth-${Math.min(depth, 2)}`}
+        style={{ paddingLeft: 12 + indent }}
+        onClick={() => onToggle?.(folder.folder_id, !open)}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft' && open) {
+            event.preventDefault();
+            onToggle?.(folder.folder_id, false);
+          }
+          if (event.key === 'ArrowRight' && !open) {
+            event.preventDefault();
+            onToggle?.(folder.folder_id, true);
+          }
+        }}
+      >
         <button className="tree-chevron" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center' }}
-          onClick={(e) => { e.stopPropagation(); setOpen(!open); }} aria-label={open ? 'Collapse folder' : 'Expand folder'}>
+          onClick={(e) => { e.stopPropagation(); onToggle?.(folder.folder_id, !open); }} aria-label={open ? 'Collapse folder' : 'Expand folder'}>
           {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         </button>
         {open ? <FolderOpen size={16} className="folder-ico" /> : <Folder size={16} className="folder-ico" />}
         {folder.wp_number && <span className="wp-number">{folder.wp_number}</span>}
         <span className="tree-folder-name">{folder.folder_name}</span>
-        {childCount > 0 && <span className="tree-count">{childCount} item{childCount !== 1 ? 's' : ''}</span>}
+        <span className="tree-count">{childCount === 0 ? '0 papers' : `${childCount} item${childCount !== 1 ? 's' : ''}`}</span>
         {canUpload && (
           <div className="tree-row-actions">
             <button className="icon-btn tip" data-tip="Upload file" onClick={(e) => { e.stopPropagation(); setShowUpload(true); }}>
@@ -131,7 +191,9 @@ function FolderNode({ folder, depth = 0, engagementId, onSelectWP, onRefresh, ar
           {folder.children?.map(child => (
             <FolderNode key={child.folder_id} folder={child} depth={depth + 1}
               engagementId={engagementId} onSelectWP={onSelectWP} onRefresh={onRefresh} archived={archived} locked={locked}
-              selectedWpIds={selectedWpIds} onToggleWP={onToggleWP} />
+              selectedWpIds={selectedWpIds} onToggleWP={onToggleWP}
+                isFolderOpen={isFolderOpen}
+              onToggle={onToggle} />
           ))}
           {folder.working_papers?.map(wp => (
             <WPRow key={wp.wp_id} wp={wp} indent={indent + 18}
@@ -192,12 +254,69 @@ export default function EngagementDetailPage() {
   const [loading, setLoading] = useState(true);
   const [selectedWP, setSelectedWP] = useState(null);
   const [documentDirty, setDocumentDirty] = useState(false);
-  const [activeTab, setActiveTab] = useState('files');
   const [showClosure, setShowClosure] = useState(false);
   const [showRollForward, setShowRollForward] = useState(false);
   const [showCreateFolder, setShowCreateFolder] = useState(false);
   const [createFolderSection, setCreateFolderSection] = useState(null);
   const [selectedWpIds, setSelectedWpIds] = useState(new Set());
+  const [riskLauncher, setRiskLauncher] = useState({ loading: true, error: '', session: null });
+  const [teamAssignments, setTeamAssignments] = useState([]);
+  const [tabSummary, setTabSummary] = useState({ requestsOpen: 0, qualityFailures: 0, pendingEsign: 0 });
+  const treeScrollRef = useRef(null);
+  const prefScope = useMemo(() => ({ type: 'engagement', engagementId: id }), [id]);
+
+  const [activeTab, setActiveTab] = usePersistentState('workspace.activeTab', 'files', {
+    scope: prefScope,
+    sync: true,
+    enum: ['files', 'agent', 'requests', 'quality', 'assembly', 'esign', 'people', 'activity'],
+  });
+  const [treeUi, setTreeUi] = usePersistentState('fileTree.ui', { sections: {}, folders: {} }, {
+    scope: prefScope,
+    sync: true,
+    validate: (value) => Boolean(value && typeof value === 'object' && typeof value.sections === 'object' && typeof value.folders === 'object'),
+  });
+  const [selectedWpId, setSelectedWpId] = usePersistentState('fileTree.session.selectedWpId', null, {
+    scope: prefScope,
+    session: true,
+    sync: false,
+    validate: (value) => value === null || typeof value === 'string',
+  });
+  const [treeScrollTop, setTreeScrollTop] = usePersistentState('fileTree.session.scrollTop', 0, {
+    scope: prefScope,
+    session: true,
+    sync: false,
+    validate: (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0,
+  });
+  const [treeQuery, setTreeQuery] = usePersistentState('fileTree.search', '', {
+    scope: prefScope,
+    session: true,
+    sync: false,
+  });
+  const [treeSectionFilter, setTreeSectionFilter] = usePersistentState('fileTree.sectionFilter', 'all', {
+    scope: prefScope,
+    session: true,
+    sync: false,
+  });
+
+  useEffect(() => {
+    if (selectedWpId) {
+      const wp = findWpById(tree, selectedWpId);
+      setSelectedWP(wp || null);
+      if (!wp) setSelectedWpId(null);
+    }
+    if (treeScrollRef.current && treeScrollTop > 0) {
+      treeScrollRef.current.scrollTop = treeScrollTop;
+    }
+  }, [tree, selectedWpId, treeScrollTop, setSelectedWpId]);
+
+  const saveTreeSession = useCallback((patch) => {
+    if (Object.prototype.hasOwnProperty.call(patch, 'selectedWpId')) {
+      setSelectedWpId(patch.selectedWpId ?? null);
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'scrollTop')) {
+      setTreeScrollTop(Math.max(0, Number(patch.scrollTop || 0)));
+    }
+  }, [setSelectedWpId, setTreeScrollTop]);
 
   const load = useCallback(async () => {
     try {
@@ -216,6 +335,54 @@ export default function EngagementDetailPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  useEffect(() => {
+    let active = true;
+    setRiskLauncher({ loading: true, error: '', session: null });
+    riskAgentApi.get(id)
+      .then((response) => {
+        if (!active) return;
+        setRiskLauncher({ loading: false, error: '', session: response.data });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setRiskLauncher({ loading: false, error: getErrorMessage(err), session: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  useEffect(() => {
+    let active = true;
+    const loadSummary = async () => {
+      try {
+        const [requestsRes, qualityRes, esignRes, assignmentsRes] = await Promise.all([
+          engApi.clientRequests(id).catch(() => ({ data: [] })),
+          engApi.qualityChecks(id).catch(() => ({ data: { fail_count: 0, warning_count: 0 } })),
+          engApi.eSignatures(id).catch(() => ({ data: [] })),
+          userApi.assignments(id).catch(() => ({ data: [] })),
+        ]);
+        if (!active) return;
+        const requests = requestsRes.data || [];
+        const esign = esignRes.data || [];
+        const quality = qualityRes.data || {};
+        setTeamAssignments(assignmentsRes.data || []);
+        setTabSummary({
+          requestsOpen: requests.filter((row) => row.status !== 'Accepted').length,
+          qualityFailures: Number(quality.fail_count || 0),
+          pendingEsign: esign.filter((row) => row.status === 'Pending').length,
+        });
+      } catch {
+        if (!active) return;
+        setTabSummary({ requestsOpen: 0, qualityFailures: 0, pendingEsign: 0 });
+      }
+    };
+    loadSummary();
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
   const locked = ['Archived', 'Finalised'].includes(engagement?.status);
   const isPartner = user?.role === 'Partner';
   const isPartnerOrAdmin = ['Partner', 'Admin'].includes(user?.role);
@@ -224,8 +391,14 @@ export default function EngagementDetailPage() {
   const canBulkSubmit = !locked && ['Articled Assistant','Audit Executive','Audit Manager','Partner','Admin'].includes(user?.role);
 
   const toggleWorkflowOverride = async () => {
+    const action = engagement?.workflow_override ? 'disable' : 'enable';
+    const reason = window.prompt(`Provide reason to ${action} override locks (audit logged):`);
+    if (!reason || reason.trim().length < 8) {
+      toast.error('Reason must be at least 8 characters.');
+      return;
+    }
     try {
-      const res = await engApi.toggleWorkflowOverride(id);
+      const res = await engApi.toggleWorkflowOverride(id, reason.trim());
       setEngagement(res.data.data);
       toast.success(res.data.message || 'Workflow override updated');
       load();
@@ -256,29 +429,163 @@ export default function EngagementDetailPage() {
     }
   };
 
-  if (loading) return (
-    <div style={{ display:'flex',alignItems:'center',justifyContent:'center',height:'100%',color:'var(--text-muted)' }}>
-      Loading engagement…
-    </div>
-  );
-
   const allWPs = Object.values(tree || {}).flatMap(section => collectWPs(section));
   const engProgress = wpProgress(allWPs);
   const openNotesTotal = allWPs.reduce((n, wp) => n + (wp.open_notes_count || 0), 0);
   const finPct = engProgress.total ? Math.round((engProgress.finalised / engProgress.total) * 100) : 0;
   const revPct = engProgress.total ? Math.round((engProgress.inReview / engProgress.total) * 100) : 0;
+  const largeEngagement = allWPs.length >= 120;
+  const teamForHeader = teamAssignments.slice(0, 5);
+  const currentPhase = locked ? 'Closure' : (engProgress.finalised > 0 ? 'Execution & review' : 'Planning');
+  const nextDeadline = useMemo(() => {
+    const dates = (allWPs || []).map((wp) => wp.prepared_at).filter(Boolean).map((value) => new Date(value)).filter((value) => !Number.isNaN(value.getTime()));
+    if (dates.length === 0) return null;
+    return dates.sort((a, b) => a.getTime() - b.getTime())[0];
+  }, [allWPs]);
+  const needsAttention = useMemo(() => {
+    if (tabSummary.qualityFailures > 0) return `${tabSummary.qualityFailures} quality check${tabSummary.qualityFailures > 1 ? 's' : ''} failed`;
+    if (tabSummary.requestsOpen > 0) return `${tabSummary.requestsOpen} open client request${tabSummary.requestsOpen > 1 ? 's' : ''}`;
+    if (tabSummary.pendingEsign > 0) return `${tabSummary.pendingEsign} pending e-signature${tabSummary.pendingEsign > 1 ? 's' : ''}`;
+    if (openNotesTotal > 0) return `${openNotesTotal} open note${openNotesTotal > 1 ? 's' : ''}`;
+    return 'No blockers detected';
+  }, [tabSummary, openNotesTotal]);
+  const nextBestAction = useMemo(() => {
+    if (tabSummary.requestsOpen > 0) return { label: 'Review open client requests', tab: 'requests' };
+    if (riskLauncher?.session?.state?.stage !== 'approved') return { label: 'Run Risk Assessment', tab: 'agent' };
+    if (tabSummary.qualityFailures > 0) return { label: 'Resolve quality check failures', tab: 'quality' };
+    if (tabSummary.pendingEsign > 0) return { label: 'Follow up pending e-signatures', tab: 'esign' };
+    return { label: 'Review activity log and proceed to closure', tab: 'activity' };
+  }, [tabSummary, riskLauncher?.session?.state?.stage]);
+
+  useEffect(() => {
+    const sectionCodes = new Set(Object.keys(tree || {}));
+    const folderIds = new Set();
+    const walk = (folder) => {
+      folderIds.add(folder.folder_id);
+      for (const child of folder.children || []) walk(child);
+    };
+    for (const section of Object.values(tree || {})) {
+      for (const folder of section.folders || []) walk(folder);
+    }
+
+    setTreeUi((prev) => {
+      const prevSections = prev?.sections || {};
+      const prevFolders = prev?.folders || {};
+      const nextSections = {};
+      const nextFolders = {};
+
+      for (const [code, value] of Object.entries(prevSections)) {
+        if (sectionCodes.has(code) && typeof value === 'boolean') nextSections[code] = value;
+      }
+      for (const [folderId, value] of Object.entries(prevFolders)) {
+        if (folderIds.has(folderId) && typeof value === 'boolean') nextFolders[folderId] = value;
+      }
+
+      if (
+        Object.keys(nextSections).length === Object.keys(prevSections).length
+        && Object.keys(nextFolders).length === Object.keys(prevFolders).length
+      ) {
+        return prev;
+      }
+      return { sections: nextSections, folders: nextFolders };
+    });
+  }, [tree, setTreeUi]);
+
+  const isSectionOpen = useCallback((sectionCode) => {
+    const saved = treeUi.sections?.[sectionCode];
+    if (typeof saved === 'boolean') return saved;
+    return !largeEngagement;
+  }, [treeUi.sections, largeEngagement]);
+
+  const isFolderOpen = useCallback((folderId, depth) => {
+    const saved = treeUi.folders?.[folderId];
+    if (typeof saved === 'boolean') return saved;
+    if (largeEngagement) return false;
+    return depth === 0;
+  }, [treeUi.folders, largeEngagement]);
+
+  const toggleSectionOpen = useCallback((sectionCode, nextOpen) => {
+    setTreeUi(prev => {
+      const current = prev.sections?.[sectionCode];
+      const existing = typeof current === 'boolean' ? current : !largeEngagement;
+      const resolved = typeof nextOpen === 'boolean' ? nextOpen : !existing;
+      return { ...prev, sections: { ...(prev.sections || {}), [sectionCode]: resolved } };
+    });
+  }, [largeEngagement]);
+
+  const toggleFolderOpen = useCallback((folderId, nextOpen) => {
+    setTreeUi(prev => {
+      const current = prev.folders?.[folderId];
+      const resolved = typeof nextOpen === 'boolean' ? nextOpen : !current;
+      return { ...prev, folders: { ...(prev.folders || {}), [folderId]: resolved } };
+    });
+  }, []);
+
+  const setAllOpen = useCallback((open) => {
+    const nextSections = {};
+    const nextFolders = {};
+    for (const [code, section] of Object.entries(tree || {})) {
+      nextSections[code] = open;
+      const walk = (folder) => {
+        nextFolders[folder.folder_id] = open;
+        for (const child of folder.children || []) walk(child);
+      };
+      for (const root of section.folders || []) walk(root);
+    }
+    setTreeUi({ sections: nextSections, folders: nextFolders });
+  }, [tree]);
+
+  const filteredTree = useMemo(() => {
+    const query = String(treeQuery || '').trim().toLowerCase();
+    const matchSection = (code) => treeSectionFilter === 'all' || code === treeSectionFilter;
+    if (!query && treeSectionFilter === 'all') return tree;
+
+    const cloneFolder = (folder) => {
+      const nextChildren = (folder.children || []).map(cloneFolder).filter(Boolean);
+      const nextPapers = (folder.working_papers || []).filter((wp) => {
+        if (!query) return true;
+        return [wp.wp_number, wp.filename, wp.review_status]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(query);
+      });
+      const folderText = [folder.folder_name, folder.wp_number].filter(Boolean).join(' ').toLowerCase();
+      const folderMatches = query ? folderText.includes(query) : true;
+      if (!folderMatches && nextChildren.length === 0 && nextPapers.length === 0) return null;
+      return { ...folder, children: nextChildren, working_papers: nextPapers };
+    };
+
+    const next = {};
+    for (const [code, section] of Object.entries(tree || {})) {
+      if (!matchSection(code)) continue;
+      const sectionText = `${code} ${section.section_name || ''}`.toLowerCase();
+      const sectionMatches = query ? sectionText.includes(query) : true;
+      const folders = (section.folders || []).map(cloneFolder).filter(Boolean);
+      if (sectionMatches || folders.length > 0) {
+        next[code] = { ...section, folders };
+      }
+    }
+    return next;
+  }, [tree, treeQuery, treeSectionFilter]);
 
   const TAB_META = {
     files: { label: 'File Explorer', count: allWPs.length },
     agent: { label: 'Risk Assessment Agent' },
-    requests: { label: 'Client Requests' },
-    quality: { label: 'Quality Checks' },
+    requests: { label: 'Client Requests', count: tabSummary.requestsOpen },
+    quality: { label: 'Quality Checks', count: tabSummary.qualityFailures },
     assembly: { label: 'Final Assembly' },
-    esign: { label: 'E-Signatures' },
+    esign: { label: 'E-Signatures', count: tabSummary.pendingEsign },
     people: { label: 'People' },
     activity: { label: 'Activity Log' },
   };
   const tabs = ['files', 'agent', 'requests', 'quality', 'assembly', 'esign', ...(canManageTeam ? ['people'] : []), 'activity'];
+
+  if (loading) return (
+    <div style={{ display:'flex',alignItems:'center',justifyContent:'center',height:'100%',color:'var(--text-muted)' }}>
+      Loading engagement…
+    </div>
+  );
 
   return (
     <div style={{ display:'flex',flexDirection:'column',height:'100%',overflow:'hidden' }}>
@@ -314,18 +621,39 @@ export default function EngagementDetailPage() {
           <div className="eng-head-meta">
             <span className="eng-head-fy">FY {engagement?.financial_year}</span>
             <span className={statusBadgeClass(engagement?.status)}>{engagement?.status}</span>
-            {engagement?.engagement_type && <span className="badge">{engagement.engagement_type}</span>}
+            {engagement?.engagement_type && <span className="badge">{humanizeSlug(engagement.engagement_type)}</span>}
             {engagement?.is_eqcr_designated && <span className="badge badge-purple">EQCR</span>}
             {engagement?.is_small_entity && <span className="badge badge-blue">Small entity</span>}
             {engagement?.workflow_override && <span className="badge badge-amber">Workflow override</span>}
-            {locked && <span className="badge badge-amber"><Lock size={11}/> Read-only</span>}
+            {locked && (
+              <span className="badge badge-amber tip" data-tip={`Locked because engagement is ${engagement?.status}. Unlock by reopening this engagement from header actions.`}>
+                <Lock size={11}/> Read-only
+              </span>
+            )}
+            <span className="badge badge-neutral">Phase: {currentPhase}</span>
+            {nextDeadline && <span className="badge badge-neutral">Next due: {formatDate(nextDeadline)}</span>}
+            <span className="badge badge-outline">Needs attention: {needsAttention}</span>
+          </div>
+          <div className="eng-head-meta" style={{ marginTop: 8 }}>
+            <span className="eng-head-fy">Team</span>
+            <span className="avatar-group">
+              {teamForHeader.length === 0 && <span className="badge badge-neutral">No team assigned</span>}
+              {teamForHeader.map((member) => (
+                <span key={member.id} className="avatar tip" data-tip={`${member.full_name} · ${member.engagement_role || member.system_role || 'Team'}`}>
+                  {member.initials || '?'}
+                </span>
+              ))}
+              {teamAssignments.length > teamForHeader.length && (
+                <span className="avatar-more">+{teamAssignments.length - teamForHeader.length}</span>
+              )}
+            </span>
           </div>
         </div>
         <div className="eng-head-actions">
           {isPartnerOrAdmin && !locked && (
-            <button className={`btn btn-sm ${engagement?.workflow_override ? 'btn-navy' : 'btn-outline'}`} onClick={toggleWorkflowOverride}>
+            <button className={`btn btn-sm ${engagement?.workflow_override ? 'btn-navy' : 'btn-outline'}`} onClick={toggleWorkflowOverride} title="Partner/Admin only. Overrides sequential lock gates. Requires a reason and is audit logged.">
               {engagement?.workflow_override ? <Unlock size={14}/> : <Lock size={14}/>}
-              {engagement?.workflow_override ? 'Override On' : 'Override Locks'}
+              {engagement?.workflow_override ? 'Gate Override Enabled' : 'Enable Gate Override'}
             </button>
           )}
           {isPartner && !locked && (
@@ -348,6 +676,13 @@ export default function EngagementDetailPage() {
             </button>
           )}
         </div>
+      </div>
+
+      <div className="eng-progress" style={{ paddingTop: 0 }}>
+        <span className="eng-progress-label">Next best action:</span>
+        <button className="btn btn-soft btn-xs" onClick={() => setActiveTab(nextBestAction.tab)}>
+          <Sparkles size={12} /> {nextBestAction.label}
+        </button>
       </div>
 
       {/* Progress strip */}
@@ -384,16 +719,45 @@ export default function EngagementDetailPage() {
       {/* Body */}
       <div className="engagement-workspace" style={{ flex:1,display:'flex',overflow:'hidden' }}>
         {activeTab === 'agent' && <RiskAssessmentPanel key={id} engagement={engagement} archived={locked} onPublished={load}/>}
-        {activeTab === 'files' && (
-          <>
+        <div style={{ display: activeTab === 'files' ? 'flex' : 'none', flex: 1, overflow: 'hidden' }}>
             {/* Folder tree */}
             <div className={`engagement-file-pane ${selectedWP ? 'is-detail-open' : ''}`} style={{ width: selectedWP ? '55%' : '100%', overflow:'hidden', display:'flex', flexDirection:'column', transition:'width .2s', borderRight: selectedWP ? '1px solid var(--border)' : 'none' }}>
-              <ScrollArea style={{ flex:1, padding:'16px 20px', display:'flex', flexDirection:'column', gap:10 }}>
+              <ScrollArea
+                scrollRef={treeScrollRef}
+                onScroll={() => {
+                  if (!treeScrollRef.current) return;
+                  saveTreeSession({ scrollTop: treeScrollRef.current.scrollTop });
+                }}
+                style={{ flex:1, padding:'16px 20px', display:'flex', flexDirection:'column', gap:10 }}
+              >
                 {locked && (
                   <div className="locked-banner">
                     <Archive size={14}/> This engagement is locked — all working papers are read-only.
+                    <button className="btn btn-ghost btn-xs" onClick={() => setActiveTab('activity')}>View blocking activity</button>
                   </div>
                 )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <div style={{ marginRight: 'auto', display: 'flex', gap: 8 }}>
+                    <label className="searchbar" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 260 }}>
+                      <Search size={14} />
+                      <input
+                        aria-label="Search files and folders"
+                        placeholder="Search files, folders, WP numbers"
+                        value={treeQuery}
+                        onChange={(event) => setTreeQuery(event.target.value)}
+                      />
+                    </label>
+                    <select className="select" value={treeSectionFilter} onChange={(event) => setTreeSectionFilter(event.target.value)}>
+                      <option value="all">All sections</option>
+                      {Object.keys(tree || {}).map((code) => (
+                        <option key={code} value={code}>{code}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <button className="btn btn-outline btn-xs" onClick={() => setAllOpen(true)}>Expand all</button>
+                  <button className="btn btn-outline btn-xs" onClick={() => setAllOpen(false)}>Collapse all</button>
+                </div>
 
                 {selectedWpIds.size > 0 && (
                   <div className="bulk-action-bar">
@@ -412,13 +776,18 @@ export default function EngagementDetailPage() {
                 )}
 
                 <div className="folder-tree">
-                  {Object.entries(tree).map(([code, section]) => (
+                  {Object.entries(filteredTree).map(([code, section]) => (
                     <SectionBlock
                       key={code}
                       code={code}
                       section={section}
                       engagementId={id}
-                      onSelectWP={next => { if (next.wp_id !== selectedWP?.wp_id && (!documentDirty || window.confirm('Discard unsaved document changes?'))) setSelectedWP(next); }}
+                      onSelectWP={next => {
+                        if (next.wp_id === selectedWP?.wp_id) return;
+                        if (documentDirty && !window.confirm('Discard unsaved document changes?')) return;
+                        setSelectedWP(next);
+                        saveTreeSession({ selectedWpId: next.wp_id });
+                      }}
                       onRefresh={load}
                       archived={locked}
                       canCreateFolder={canCreateFolder}
@@ -428,8 +797,19 @@ export default function EngagementDetailPage() {
                       }}
                       selectedWpIds={selectedWpIds}
                       onToggleWP={toggleWpSelection}
+                      isOpen={isSectionOpen(code)}
+                      onToggleOpen={toggleSectionOpen}
+                      isFolderOpen={isFolderOpen}
+                      onToggleFolderOpen={toggleFolderOpen}
+                      riskLauncher={code === '2000' ? riskLauncher : null}
+                      onOpenRiskAgent={() => setActiveTab('agent')}
                     />
                   ))}
+                  {Object.keys(filteredTree).length === 0 && (
+                    <div className="tree-empty-folder" style={{ paddingLeft: 16 }}>
+                      <span><Search size={13} /> No matching files or folders</span>
+                    </div>
+                  )}
                 </div>
               </ScrollArea>
             </div>
@@ -441,12 +821,14 @@ export default function EngagementDetailPage() {
                 onDocumentDirtyChange={setDocumentDirty}
                 engagementId={id}
                 archived={locked}
-                onClose={() => setSelectedWP(null)}
+                onClose={() => {
+                  setSelectedWP(null);
+                  saveTreeSession({ selectedWpId: null });
+                }}
                 onRefresh={load}
               />
             )}
-          </>
-        )}
+        </div>
 
         {activeTab === 'activity' && (
           <ActivityLog engagementId={id}/>
@@ -497,12 +879,27 @@ function isRequestOverdue(item) {
 
 function ClientRequestsPanel({ engagementId, archived }) {
   const user = useAuthStore(s => s.user);
+  const prefScope = useMemo(() => ({ type: 'engagement', engagementId }), [engagementId]);
   const [items, setItems] = useState([]);
   const [users, setUsers] = useState([]);
+  const [selectedRequestId, setSelectedRequestId] = usePersistentState('requests.selectedId', null, {
+    scope: prefScope,
+    session: true,
+    sync: false,
+    validate: (value) => value === null || typeof value === 'string',
+  });
   const [selected, setSelected] = useState(null);
   const [comments, setComments] = useState([]);
-  const [commentText, setCommentText] = useState('');
-  const [filter, setFilter] = useState('');
+  const [commentText, setCommentText] = usePersistentState('requests.commentDraft', '', {
+    scope: prefScope,
+    session: true,
+    sync: false,
+  });
+  const [filter, setFilter] = usePersistentState('requests.statusFilter', '', {
+    scope: prefScope,
+    sync: true,
+    validate: (value) => value === '' || REQUEST_STATUSES.includes(value),
+  });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
@@ -528,6 +925,10 @@ function ClientRequestsPanel({ engagementId, archived }) {
       setItems(nextItems);
       setUsers(userRes.data || []);
       setSelected(prev => {
+        if (selectedRequestId) {
+          const byId = nextItems.find((item) => item.request_id === selectedRequestId);
+          if (byId) return byId;
+        }
         if (!prev) return nextItems[0] || null;
         return nextItems.find(item => item.request_id === prev.request_id) || nextItems[0] || null;
       });
@@ -536,7 +937,7 @@ function ClientRequestsPanel({ engagementId, archived }) {
     } finally {
       setLoading(false);
     }
-  }, [engagementId, filter]);
+  }, [engagementId, filter, selectedRequestId]);
 
   const loadComments = useCallback(async (requestId) => {
     if (!requestId) {
@@ -553,6 +954,9 @@ function ClientRequestsPanel({ engagementId, archived }) {
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadComments(selected?.request_id); }, [selected?.request_id, loadComments]);
+  useEffect(() => {
+    setSelectedRequestId(selected?.request_id || null);
+  }, [selected?.request_id, setSelectedRequestId]);
 
   const createRequest = async (e) => {
     e.preventDefault();
@@ -753,7 +1157,7 @@ function ClientRequestsPanel({ engagementId, archived }) {
                     type="button"
                     className={`pbc-row ${selected?.request_id === item.request_id ? 'active' : ''}`}
                     key={item.request_id}
-                    onClick={() => setSelected(item)}
+                    onClick={() => { setSelected(item); setSelectedRequestId(item.request_id); }}
                   >
                     <div className="pbc-row-top">
                       <strong>{item.title}</strong>
@@ -987,9 +1391,15 @@ function FinalAssemblyPanel({ engagementId, archived, onRefresh }) {
 
 function ESignaturesPanel({ engagementId, archived }) {
   const user = useAuthStore(s => s.user);
+  const prefScope = useMemo(() => ({ type: 'engagement', engagementId }), [engagementId]);
   const [items, setItems] = useState([]);
   const [wps, setWps] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = usePersistentState('esign.statusFilter', 'all', {
+    scope: prefScope,
+    sync: true,
+    enum: ['all', 'pending', 'signed', 'cancelled'],
+  });
   const [form, setForm] = useState({
     document_type: 'Engagement Letter',
     signer_name: '',
@@ -997,6 +1407,11 @@ function ESignaturesPanel({ engagementId, archived }) {
     wp_id: '',
   });
   const canManage = !archived && ['Audit Manager','Partner','Admin'].includes(user?.role);
+  const visibleItems = useMemo(() => {
+    if (statusFilter === 'all') return items;
+    const target = statusFilter.charAt(0).toUpperCase() + statusFilter.slice(1);
+    return items.filter((item) => String(item.status || '').toLowerCase() === target.toLowerCase());
+  }, [items, statusFilter]);
 
   const flattenTree = (treeData) => {
     const result = [];
@@ -1114,16 +1529,22 @@ function ESignaturesPanel({ engagementId, archived }) {
       <div className="card">
         <div className="card-header">
           <div className="card-title">Signature Trail</div>
+          <select className="select" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            <option value="all">All</option>
+            <option value="pending">Pending</option>
+            <option value="signed">Signed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
         </div>
         {loading ? (
           <div style={{ padding:20, color:'var(--text-muted)' }}>Loading signatures...</div>
-        ) : items.length === 0 ? (
+        ) : visibleItems.length === 0 ? (
           <div className="empty-state" style={{ padding:30 }}>
             <div className="empty-state-title">No e-signature requests</div>
           </div>
         ) : (
           <div className="esign-list">
-            {items.map(item => (
+            {visibleItems.map(item => (
               <div className="esign-row" key={item.request_id}>
                 <PenLine size={15}/>
                 <div>
@@ -1154,8 +1575,14 @@ function ESignaturesPanel({ engagementId, archived }) {
 }
 
 function QualityChecksPanel({ engagementId }) {
+  const prefScope = useMemo(() => ({ type: 'engagement', engagementId }), [engagementId]);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [severityFilter, setSeverityFilter] = usePersistentState('quality.severityFilter', 'all', {
+    scope: prefScope,
+    sync: true,
+    enum: ['all', 'critical', 'high', 'medium', 'low'],
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1172,6 +1599,9 @@ function QualityChecksPanel({ engagementId }) {
   useEffect(() => { load(); }, [load]);
 
   const checks = result?.checks || [];
+  const visibleChecks = useMemo(() => (
+    severityFilter === 'all' ? checks : checks.filter((check) => check.severity === severityFilter)
+  ), [checks, severityFilter]);
   const severityClass = (severity) => ({
     critical: 'badge-red',
     high: 'badge-amber',
@@ -1207,17 +1637,26 @@ function QualityChecksPanel({ engagementId }) {
               <div className="card-title" style={{ display:'flex', alignItems:'center', gap:8 }}>
                 <ShieldAlert size={15}/> Review Quality Findings
               </div>
-              <button className="btn btn-ghost btn-xs" onClick={load}>Run again</button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <select className="select" value={severityFilter} onChange={(event) => setSeverityFilter(event.target.value)}>
+                  <option value="all">All severities</option>
+                  <option value="critical">Critical</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+                <button className="btn btn-ghost btn-xs" onClick={load}>Run again</button>
+              </div>
             </div>
-            {checks.length === 0 ? (
+            {visibleChecks.length === 0 ? (
               <div className="empty-state" style={{ padding:34 }}>
                 <div className="empty-state-icon"><CheckCircle2 size={22}/></div>
                 <div className="empty-state-title">No quality issues found</div>
-                <div className="empty-state-sub">All current working papers passed the configured checks.</div>
+                <div className="empty-state-sub">No findings for the selected severity filter.</div>
               </div>
             ) : (
               <div className="quality-check-list">
-                {checks.map(check => (
+                {visibleChecks.map(check => (
                   <div className="quality-check-row" key={check.check_id}>
                     <div className={`quality-check-icon ${check.severity}`}>
                       <AlertTriangle size={15}/>
@@ -1368,29 +1807,62 @@ function PeoplePanel({ engagementId, archived }) {
   );
 }
 
-function SectionBlock({ code, section, engagementId, onSelectWP, onRefresh, archived, canCreateFolder, onCreateFolderInSection, selectedWpIds, onToggleWP }) {
-  const [open, setOpen] = useState(true);
-  const { total, finalised, pct } = wpProgress(collectWPs(section));
+function SectionBlock({ code, section, engagementId, onSelectWP, onRefresh, archived, canCreateFolder, onCreateFolderInSection, selectedWpIds, onToggleWP, isOpen, onToggleOpen, isFolderOpen, onToggleFolderOpen, riskLauncher, onOpenRiskAgent }) {
+  const open = !!isOpen;
+  const wps = collectWPs(section);
+  const { total, finalised } = wpProgress(wps);
+  const stage = wpStageBreakdown(wps);
+  const riskSession = riskLauncher?.session;
+  const riskState = riskSession?.state || null;
+  const riskStage = riskState?.stage || 'draft';
+  const riskContext = riskState?.context || {};
+  const readiness = [
+    { label: 'Engagement context saved', ok: Boolean((riskContext.industry || '').trim()) },
+    { label: 'Financial statements uploaded', ok: (riskState?.documents || []).length > 0 },
+    { label: 'Materiality confirmed', ok: Boolean(riskContext.materiality) },
+    { label: 'Thresholds confirmed', ok: Boolean(riskContext.thresholds) },
+    { label: 'MCOTABDs confirmed', ok: (riskContext.confirmed_mcotabds || []).length > 0 },
+  ];
+  const readyCount = readiness.filter(item => item.ok).length;
+  const canRun = readyCount === readiness.length && !archived;
 
   return (
     <div className={`tree-section ${open ? '' : 'collapsed'}`}>
-      <div className="tree-section-header" onClick={() => setOpen(!open)}>
+      <div
+        className="tree-section-header"
+        onClick={() => onToggleOpen?.(code)}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft' && open) {
+            event.preventDefault();
+            onToggleOpen?.(code, false);
+          }
+          if (event.key === 'ArrowRight' && !open) {
+            event.preventDefault();
+            onToggleOpen?.(code, true);
+          }
+        }}
+      >
         <button className="tree-chevron" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center' }}
-          onClick={(e) => { e.stopPropagation(); setOpen(!open); }} aria-label={open ? 'Collapse section' : 'Expand section'}>
+          onClick={(e) => { e.stopPropagation(); onToggleOpen?.(code); }} aria-label={open ? 'Collapse section' : 'Expand section'}>
           {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </button>
         <span className="tree-section-code">{code}</span>
         <span className="tree-section-name">{section.section_name}</span>
         {section.locked && (
-          <span className="badge badge-amber" title="Locked by sequential workflow">
+          <span className="badge badge-amber tip" data-tip="Locked by workflow gate. Resolve required step in Risk Assessment/Quality flow or enable gate override (Partner/Admin with reason).">
             <Lock size={11} /> Locked
           </span>
         )}
         <div className="tree-section-meta">
           {total > 0 && (
             <>
-              <div className="progress" style={{ width: 54 }} title={`${finalised} of ${total} finalised`}>
-                <span style={{ width: `${pct}%` }} />
+              <div className="progress-stack" style={{ width: 92 }} title={`Not started ${stage.notStarted}, prepared ${stage.prepared}, in progress ${stage.inProgress}, reviewed ${stage.reviewed}, approved ${stage.approved}`}>
+                <span style={{ width: `${stage.pct.notStarted}%`, background: 'var(--text-muted)' }} />
+                <span style={{ width: `${stage.pct.prepared}%`, left: `${stage.pct.notStarted}%`, background: 'var(--brand)' }} />
+                <span style={{ width: `${stage.pct.inProgress}%`, left: `${stage.pct.notStarted + stage.pct.prepared}%`, background: 'var(--blue)' }} />
+                <span style={{ width: `${stage.pct.reviewed}%`, left: `${stage.pct.notStarted + stage.pct.prepared + stage.pct.inProgress}%`, background: 'var(--amber)' }} />
+                <span style={{ width: `${stage.pct.approved}%`, left: `${stage.pct.notStarted + stage.pct.prepared + stage.pct.inProgress + stage.pct.reviewed}%`, background: 'var(--green)' }} />
               </div>
               <span className="tree-count">{finalised}/{total}</span>
             </>
@@ -1408,6 +1880,50 @@ function SectionBlock({ code, section, engagementId, onSelectWP, onRefresh, arch
 
       {open && (
         <div>
+          {code === '2000' && (
+            <div className="risk-launcher-card" role="region" aria-label="Risk assessment launcher">
+              <div className="risk-launcher-top">
+                <div>
+                  <div className="risk-launcher-title">Run Risk Assessment</div>
+                  <div className="risk-launcher-subtitle">
+                    {riskLauncher?.loading
+                      ? 'Checking session state...'
+                      : riskLauncher?.error
+                        ? 'Session state unavailable. Open the Risk Assessment tab to refresh.'
+                        : `Stage: ${riskStage.replace('_', ' ')}`}
+                  </div>
+                </div>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenRiskAgent?.();
+                  }}
+                >
+                  {riskStage === 'running' ? 'Open Run Monitor' : riskStage === 'complete' ? 'Open Gate Review' : 'Open Launcher'}
+                </button>
+              </div>
+
+              {!riskLauncher?.loading && !riskLauncher?.error && (
+                <>
+                  <div className="risk-launcher-progress">
+                    <span className={`badge ${canRun ? 'badge-green' : 'badge-amber'}`}>
+                      {canRun ? 'Ready to run' : `${readyCount}/${readiness.length} checks complete`}
+                    </span>
+                  </div>
+                  <div className="risk-launcher-list">
+                    {readiness.map((item) => (
+                      <div className={`risk-launcher-item ${item.ok ? 'is-ok' : 'is-missing'}`} key={item.label}>
+                        {item.ok ? <CheckCircle2 size={13} /> : <ShieldAlert size={13} />}
+                        <span>{item.label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           {section.folders?.length === 0 ? (
             <div className="tree-empty-folder" style={{ paddingLeft: 34 }}>
               <span><Folder size={13} /> No folders yet</span>
@@ -1430,6 +1946,8 @@ function SectionBlock({ code, section, engagementId, onSelectWP, onRefresh, arch
                 locked={section.locked}
                 selectedWpIds={selectedWpIds}
                 onToggleWP={onToggleWP}
+                isFolderOpen={isFolderOpen}
+                onToggle={onToggleFolderOpen}
               />
             ))
           )}
@@ -1440,12 +1958,27 @@ function SectionBlock({ code, section, engagementId, onSelectWP, onRefresh, arch
 }
 
 function ActivityLog({ engagementId }) {
+  const prefScope = useMemo(() => ({ type: 'engagement', engagementId }), [engagementId]);
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [eventFilter, setEventFilter] = usePersistentState('activity.filter', 'all', {
+    scope: prefScope,
+    sync: true,
+    enum: ['all', 'review', 'risk', 'engagement', 'team'],
+  });
 
   useEffect(() => {
     engApi.events(engagementId).then(r => setEvents(r.data.data || [])).finally(() => setLoading(false));
   }, [engagementId]);
+
+  const visibleEvents = useMemo(() => {
+    if (eventFilter === 'all') return events;
+    if (eventFilter === 'review') return events.filter((ev) => String(ev.event_type || '').includes('review') || String(ev.event_type || '').includes('note'));
+    if (eventFilter === 'risk') return events.filter((ev) => String(ev.event_type || '').includes('risk'));
+    if (eventFilter === 'engagement') return events.filter((ev) => String(ev.event_type || '').includes('engagement'));
+    if (eventFilter === 'team') return events.filter((ev) => String(ev.event_type || '').includes('user'));
+    return events;
+  }, [events, eventFilter]);
 
   const eventMeta = (type) => {
     const map = {
@@ -1466,17 +1999,26 @@ function ActivityLog({ engagementId }) {
 
   return (
     <div style={{ flex:1, overflowY:'auto', padding:'20px 28px' }}>
-      <div style={{ fontSize:16, fontWeight:700, marginBottom:16 }}>Activity Log</div>
+      <div style={{ fontSize:16, fontWeight:700, marginBottom:16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <span>Activity Log</span>
+        <select className="select" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}>
+          <option value="all">All events</option>
+          <option value="review">Review events</option>
+          <option value="risk">Risk events</option>
+          <option value="engagement">Engagement events</option>
+          <option value="team">Team events</option>
+        </select>
+      </div>
       {loading ? (
         <div style={{ color:'var(--text-muted)',fontSize:13 }}>Loading…</div>
-      ) : events.length === 0 ? (
+      ) : visibleEvents.length === 0 ? (
         <div className="empty-state">
           <div className="empty-state-icon"><Activity size={24}/></div>
           <div className="empty-state-title">No activity yet</div>
         </div>
       ) : (
         <div className="activity-feed">
-          {events.map(ev => {
+          {visibleEvents.map(ev => {
             const { Icon, color, label } = eventMeta(ev.event_type);
             return (
               <div key={ev.event_id} className="activity-item">

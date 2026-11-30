@@ -14,8 +14,9 @@ const GROUPS = [
     items: [
       { to: '/settings/firm', label: 'Firm profile', Icon: Building },
       { to: '/settings/roles', label: 'Roles & permissions', Icon: ShieldHalf },
-      { to: '/settings/templates', label: 'Engagement templates', Icon: FileStack },
-      { to: '/settings/retention', label: 'Retention & data handling', Icon: DatabaseBackup },
+      { to: '/settings/templates', label: 'Engagement templates', Icon: FileStack, comingSoon: true },
+      { to: '/settings/retention', label: 'Retention & data handling', Icon: DatabaseBackup, comingSoon: true },
+      { to: '/settings/bin', label: 'Engagement Bin', Icon: DatabaseBackup },
     ],
   },
   {
@@ -36,9 +37,9 @@ const GROUPS = [
   {
     label: 'Security & Compliance',
     items: [
-      { to: '/settings/security/sessions', label: 'Sessions policy', Icon: Timer },
-      { to: '/settings/security/audit', label: 'Audit trail export', Icon: DownloadCloud },
-      { to: '/settings/security/signoff', label: 'Sign-off rules', Icon: Stamp },
+      { to: '/settings/security/sessions', label: 'Sessions policy', Icon: Timer, comingSoon: true },
+      { to: '/settings/security/audit', label: 'Audit trail export', Icon: DownloadCloud, comingSoon: true },
+      { to: '/settings/security/signoff', label: 'Sign-off rules', Icon: Stamp, comingSoon: true },
     ],
   },
 ];
@@ -68,9 +69,10 @@ export default function SettingsLayout() {
           {GROUPS.map((g) => (
             <div key={g.label} className="hub-nav-group">
               <div className="hub-nav-label">{g.label}</div>
-              {g.items.map(({ to, label, Icon }) => (
+              {g.items.map(({ to, label, Icon, comingSoon }) => (
                 <NavLink key={to} to={to} end className={({ isActive }) => `hub-nav-item ${isActive ? 'active' : ''}`} title={label}>
                   <Icon size={16} /> <span>{label}</span>
+                  {comingSoon && <span className="badge badge-amber" style={{ marginLeft: 'auto' }}>Soon</span>}
                 </NavLink>
               ))}
             </div>

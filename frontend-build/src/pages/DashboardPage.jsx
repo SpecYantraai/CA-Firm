@@ -1,11 +1,12 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { engApi } from '../api';
+import { engApi, settingsApi, riskAgentApi, userApi } from '../api';
 import { useAuthStore, useAppStore } from '../store';
+import { usePersistentState } from '../preferences';
 import { statusBadgeClass, engagementTypeName } from '../utils';
 import {
   FolderOpen, CheckCircle2, Plus, Building2, ArrowRight,
-  ShieldCheck, Sparkles, Inbox,
+  ShieldCheck, Sparkles, Inbox, EyeOff, ChevronDown, ChevronRight, Circle,
 } from 'lucide-react';
 
 export default function DashboardPage() {
@@ -14,12 +15,53 @@ export default function DashboardPage() {
   const navigate = useNavigate();
   const [engagements, setEngagements] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [setup, setSetup] = useState({
+    firmProfile: false,
+    usersRoles: false,
+    kbUpload: false,
+    aiProvider: false,
+    documentEditor: false,
+  });
+  const prefScope = useMemo(() => ({ type: 'page', page: 'dashboard' }), []);
+  const [hiddenCards, setHiddenCards] = usePersistentState('hiddenCards', [], {
+    scope: prefScope,
+    sync: true,
+    validate: (value) => Array.isArray(value) && value.every((item) => typeof item === 'string'),
+  });
+  const [collapsedCards, setCollapsedCards] = usePersistentState('collapsedCards', [], {
+    scope: prefScope,
+    sync: true,
+    validate: (value) => Array.isArray(value) && value.every((item) => typeof item === 'string'),
+  });
 
   useEffect(() => {
     engApi.list()
       .then(r => setEngagements(r.data || []))
       .catch(() => {})
       .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    Promise.all([
+      settingsApi.firmProfile().catch(() => ({ data: {} })),
+      userApi.list().catch(() => ({ data: [] })),
+      riskAgentApi.configuration().catch(() => ({ data: {} })),
+      settingsApi.agentModel().catch(() => ({ data: {} })),
+      settingsApi.editor().catch(() => ({ data: {} })),
+    ]).then(([firmRes, usersRes, riskCfgRes, agentRes, editorRes]) => {
+      const firm = firmRes.data || {};
+      const users = usersRes.data || [];
+      const risk = riskCfgRes.data || {};
+      const agent = agentRes.data || {};
+      const editor = editorRes.data || {};
+      setSetup({
+        firmProfile: Boolean((firm.firm_name || '').trim() && firm.frn),
+        usersRoles: users.length >= 2,
+        kbUpload: Boolean(risk.knowledge_base?.loaded),
+        aiProvider: Boolean(agent.enabled && (agent.model || '').trim()),
+        documentEditor: Boolean(editor.provider && editor.provider !== 'none'),
+      });
+    });
   }, []);
 
   const canCreate = ['Audit Manager', 'Partner', 'Admin'].includes(user?.role);
@@ -44,6 +86,26 @@ export default function DashboardPage() {
   };
 
   const firstName = (user?.full_name || '').split(' ')[0] || 'there';
+  const setupItems = [
+    { key: 'firmProfile', label: 'Complete firm profile', route: '/settings/firm' },
+    { key: 'usersRoles', label: 'Set users and roles', route: '/users' },
+    { key: 'kbUpload', label: 'Upload knowledge base', route: '/settings/ai-agents' },
+    { key: 'aiProvider', label: 'Test AI provider', route: '/settings/ai-agents' },
+    { key: 'documentEditor', label: 'Configure document editor', route: '/settings/documents/editor' },
+  ];
+  const setupComplete = setupItems.every((item) => setup[item.key]);
+  const isHidden = (key) => hiddenCards.includes(key);
+  const isCollapsed = (key) => collapsedCards.includes(key);
+  const toggleHidden = (key) => {
+    setHiddenCards((prev) => prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]);
+  };
+  const toggleCollapsed = (key) => {
+    setCollapsedCards((prev) => prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]);
+  };
+  const resetCards = () => {
+    setHiddenCards([]);
+    setCollapsedCards([]);
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
@@ -58,6 +120,9 @@ export default function DashboardPage() {
               <Plus size={15} /> New engagement
             </button>
           )}
+          {(hiddenCards.length > 0 || collapsedCards.length > 0) && (
+            <button className="btn btn-outline" onClick={resetCards}>Reset dashboard layout</button>
+          )}
         </div>
       </div>
 
@@ -71,12 +136,18 @@ export default function DashboardPage() {
 
         <div className="dash-grid">
           <div className="dash-stack">
-            <section className="card">
+            {!isHidden('phase') && <section className="card">
               <div className="card-header">
                 <div className="card-title">Engagements by phase</div>
-                <button className="btn btn-ghost btn-xs" onClick={() => navigate('/engagements')}>View all <ArrowRight size={12} /></button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleCollapsed('phase')}>
+                    {isCollapsed('phase') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  </button>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleHidden('phase')}><EyeOff size={12} /></button>
+                  <button className="btn btn-ghost btn-xs" onClick={() => navigate('/engagements')}>View all <ArrowRight size={12} /></button>
+                </div>
               </div>
-              {loading ? (
+              {!isCollapsed('phase') && (loading ? (
                 <div style={{ padding: 16 }}>
                   {[0, 1, 2, 3].map(i => <div className="skeleton skeleton-line" key={i} style={{ margin: '12px 0' }} />)}
                 </div>
@@ -96,14 +167,20 @@ export default function DashboardPage() {
                     );
                   })}
                 </div>
-              )}
-            </section>
+              ))}
+            </section>}
 
-            <section className="card">
+            {!isHidden('recent') && <section className="card">
               <div className="card-header">
                 <div className="card-title">Recent engagements</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleCollapsed('recent')}>
+                    {isCollapsed('recent') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  </button>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleHidden('recent')}><EyeOff size={12} /></button>
+                </div>
               </div>
-              {loading ? (
+              {!isCollapsed('recent') && (loading ? (
                 <div style={{ padding: 16 }}>
                   {[0, 1, 2].map(i => (
                     <div style={{ display: 'flex', gap: 12, alignItems: 'center', padding: '8px 0' }} key={i}>
@@ -132,23 +209,55 @@ export default function DashboardPage() {
                     </button>
                   ))}
                 </div>
-              )}
-            </section>
+              ))}
+            </section>}
           </div>
 
           <aside className="dash-stack">
-            <section className="card">
+            {!setupComplete && <section className="card">
+              <div className="card-header">
+                <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Sparkles size={15} /> First-run setup checklist</div>
+              </div>
+              <div className="dash-list">
+                {setupItems.map((item) => {
+                  const done = setup[item.key];
+                  return (
+                    <button className="dash-row" key={item.key} onClick={() => navigate(item.route)}>
+                      <span className="mini-mark" style={{ background: done ? 'var(--approved-bg)' : 'var(--bg-subtle)' }}>
+                        {done ? <CheckCircle2 size={14} /> : <Circle size={14} />}
+                      </span>
+                      <div className="dash-row-main">
+                        <b>{item.label}</b>
+                        <span>{done ? 'Completed' : 'Pending'}</span>
+                      </div>
+                      <ArrowRight size={15} style={{ color: 'var(--text-muted)' }} />
+                    </button>
+                  );
+                })}
+              </div>
+            </section>}
+
+            {!isHidden('review') && <section className="card">
               <div className="card-header">
                 <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><Inbox size={15} /> Awaiting your review</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleCollapsed('review')}>
+                    {isCollapsed('review') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  </button>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleHidden('review')}><EyeOff size={12} /></button>
+                </div>
               </div>
-              <div className="caught-up">
+              {!isCollapsed('review') && <div className="caught-up">
                 <div className="caught-up-icon"><CheckCircle2 size={22} /></div>
                 <div className="empty-state-title" style={{ fontSize: 14 }}>You&rsquo;re all caught up</div>
                 <div className="empty-state-sub" style={{ fontSize: 12.5 }}>Gate reviews (G0&ndash;G3) awaiting your approval will appear here once the agent pipeline is active.</div>
-              </div>
-            </section>
+              </div>}
+            </section>}
 
-            <section className="ai-surface">
+            {!isHidden('insights') && <section className="ai-surface">
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+                <button className="btn btn-ghost btn-xs" onClick={() => toggleHidden('insights')}><EyeOff size={12} /></button>
+              </div>
               <div className="ai-label"><Sparkles size={12} /> AI insights</div>
               <p style={{ fontSize: 13, color: 'var(--text-primary)', margin: '8px 0 6px', lineHeight: 1.5 }}>
                 Agent-generated highlights will surface here — risk flags, missing evidence and planning suggestions.
@@ -156,19 +265,25 @@ export default function DashboardPage() {
               <p style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.5 }}>
                 Agents prepare and recommend. You evaluate, challenge and approve.
               </p>
-            </section>
+            </section>}
 
-            <section className="card">
+            {!isHidden('quality') && <section className="card">
               <div className="card-header">
                 <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}><ShieldCheck size={15} /> Firm quality</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleCollapsed('quality')}>
+                    {isCollapsed('quality') ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                  </button>
+                  <button className="btn btn-ghost btn-xs" onClick={() => toggleHidden('quality')}><EyeOff size={12} /></button>
+                </div>
               </div>
-              <div className="af-compliance-grid">
+              {!isCollapsed('quality') && <div className="af-compliance-grid">
                 <div><CheckCircle2 size={16} /><span>Soft-delete retention</span></div>
                 <div><CheckCircle2 size={16} /><span>Permanent attribution</span></div>
                 <div><CheckCircle2 size={16} /><span>Review notes tracked</span></div>
                 <div><CheckCircle2 size={16} /><span>Version history active</span></div>
-              </div>
-            </section>
+              </div>}
+            </section>}
           </aside>
         </div>
       </div>

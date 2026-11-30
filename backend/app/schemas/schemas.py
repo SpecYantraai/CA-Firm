@@ -367,6 +367,52 @@ class ClientRequestCommentOut(BaseModel):
     class Config:
         from_attributes = True
 
+
+class NotificationOut(BaseModel):
+    notification_id: str
+    user_id: str
+    event_type: str
+    category: str
+    title: str
+    message: Optional[str] = None
+    engagement_id: Optional[str] = None
+    action_url: Optional[str] = None
+    needs_action: bool
+    is_read: bool
+    read_at: Optional[datetime] = None
+    payload: Optional[dict[str, Any]] = None
+    created_at: Optional[datetime] = None
+    class Config:
+        from_attributes = True
+
+
+class NotificationCounts(BaseModel):
+    unread_count: int
+    needs_action_count: int
+    review_count: int
+
+
+class UserPreferenceItemIn(BaseModel):
+    key: str
+    value: Any
+    updated_at: datetime
+    sync: bool = True
+
+
+class UserPreferencePatchIn(BaseModel):
+    items: List[UserPreferenceItemIn]
+
+
+class UserPreferenceItemOut(BaseModel):
+    key: str
+    value: Any
+    updated_at: datetime
+    sync: bool
+
+
+class UserPreferenceOut(BaseModel):
+    items: List[UserPreferenceItemOut]
+
 class ClientRequestOut(BaseModel):
     request_id: str
     engagement_id: str

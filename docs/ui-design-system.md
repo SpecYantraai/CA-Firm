@@ -399,4 +399,15 @@ from the user block and, in the collapsed rail, flips to the side with viewport
 clamping; it re-places on scroll/resize. Long values truncate with a tooltip; the
 "Add ICAI membership number" prompt is a tidy inline action.
 
+---
+
+## 12. November 2026 UX hardening
+
+- Engagement file explorer now shows compact empty-folder rows with explicit `0 papers` counts, while full empty states remain inside expanded folders only.
+- Added central slug humanization (`humanizeSlug`) for raw values before display.
+- Lock and gate override language is now explicit: role-gated, reason-required, and audit-logged.
+- Engagement tabs now expose real count badges for open client requests, quality failures, and pending e-signatures (hidden when zero).
+- Added a compact Next best action strip in engagement header to reduce workflow ambiguity.
+- Settings navigation now marks unfinished modules as `Soon`; non-backed save actions are disabled instead of presenting false success affordances.
+
 

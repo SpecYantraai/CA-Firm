@@ -33,6 +33,8 @@ def require_roles(*roles: str):
 
 def can_access_engagement(engagement, user: User, db: Session) -> bool:
     """Check if a user can access an engagement."""
+    if getattr(engagement, "deleted_at", None) is not None:
+        return user.role == "Admin"
     if user.role in ("Partner", "Audit Manager", "EQCR Reviewer", "Admin"):
         return True
     from app.models.models import EngagementUser
@@ -120,6 +122,8 @@ def ensure_engagement_editable(db: Session, engagement_id: str):
     eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
     if not eng:
         raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
     if eng.status in ("Archived", "Finalised"):
         raise HTTPException(status_code=400, detail={"error": f"Engagement is {eng.status.lower()}", "code": "ENGAGEMENT_LOCKED"})
     return eng

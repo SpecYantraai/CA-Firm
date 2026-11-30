@@ -1,7 +1,6 @@
 import SettingsShell from '../../components/settings/SettingsShell';
 import { useState } from 'react';
 import { Save } from 'lucide-react';
-import toast from 'react-hot-toast';
 
 export default function SessionsPolicy() {
   const [idle, setIdle] = useState('30');
@@ -12,6 +11,7 @@ export default function SessionsPolicy() {
     <SettingsShell
       title="Sessions policy"
       description="Firm-wide rules for how long sign-ins stay valid."
+      comingSoon
       note="Policy values are stored pending enforcement by the auth/session backend."
     >
       <div className="card">
@@ -42,7 +42,7 @@ export default function SessionsPolicy() {
           </div>
         </div>
         <div className="card-foot">
-          <button className="btn btn-primary btn-sm" onClick={() => toast.success('Sessions policy saved (pending backend)')}>
+          <button className="btn btn-primary btn-sm" disabled title="Coming soon: session policy backend enforcement is pending.">
             <Save size={14} /> Save policy
           </button>
         </div>

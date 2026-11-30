@@ -1,0 +1,40 @@
+{
+  "notes": "Current behavior is based on endpoint-level checks in engagements.upload_client_request_file.",
+  "cases": [
+    {
+      "file": "inert-executable-name.exe",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Rejected by extension allow-list + MIME/magic-byte mismatch"
+    },
+    {
+      "file": "inert-script-name.bat",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Rejected by extension allow-list"
+    },
+    {
+      "file": "script-text.html",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Rejected by extension allow-list"
+    },
+    {
+      "file": "script-text.svg",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Rejected by extension allow-list"
+    },
+    {
+      "file": "double-extension.pdf.exe",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Rejected by final extension + magic-byte mismatch"
+    },
+    {
+      "file": "no-extension",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Rejected: missing extension and MIME allow-list mismatch"
+    },
+    {
+      "file": "UPPERCASE.PNG",
+      "current_behavior": "Accepted when <= size limit",
+      "recommended_behavior": "Accepted only when MIME/magic-byte indicates image/png"
+    }
+  ]
+}

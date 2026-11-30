@@ -179,7 +179,16 @@ class AgentIntegrationTests(unittest.TestCase):
             self.save("run", {}, expected=202)
         complete = self.api.get(self.url).json()
         self.assertEqual(complete["state"]["stage"], "complete", complete)
-        rows = [{key: row[key] for key in ("key", "assertion", "risk", "controls", "procedures")} for row in complete["state"]["review_rows"]]
+        rows = [
+            {
+                **{key: row[key] for key in ("key", "assertion", "risk", "controls", "procedures")},
+                "accepted": True,
+                "is_significant_risk": False,
+                "significant_confirmed": False,
+                "risk_rating": "moderate",
+            }
+            for row in complete["state"]["review_rows"]
+        ]
         self.assertTrue(rows)
         rows[0]["risk"] = "CA-reviewed risk description"
         reviewed = self.save("review", {"rows": rows})

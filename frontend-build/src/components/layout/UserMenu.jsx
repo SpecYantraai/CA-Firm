@@ -135,10 +135,11 @@ export default function UserMenu({ collapsed, onNavigate }) {
             </div>
             <div className="upm-line">
               <Clock size={13} />
-              <span>
-                {user?.last_login_at ? <>Last sign-in {timeAgo(user.last_login_at)}</> : 'First session'}
-                {user?.created_at && <> · Member since {formatDate(user.created_at)}</>}
-              </span>
+              <span>{user?.last_login_at ? `Last sign-in ${timeAgo(user.last_login_at)}` : 'First session'}</span>
+            </div>
+            <div className="upm-line">
+              <Clock size={13} />
+              <span>{user?.created_at ? `Member since ${formatDate(user.created_at)}` : 'Member since unavailable'}</span>
             </div>
           </div>
 

@@ -1,7 +1,6 @@
 import SettingsShell from '../../components/settings/SettingsShell';
 import { useState } from 'react';
 import { Save } from 'lucide-react';
-import toast from 'react-hot-toast';
 
 export default function Retention() {
   const [years, setYears] = useState('8');
@@ -11,6 +10,7 @@ export default function Retention() {
     <SettingsShell
       title="Retention & data handling"
       description="How long finalised audit files are kept and when they become read-only."
+      comingSoon
       note="Retention enforcement is applied by the archival service; values here are stored pending that backend."
     >
       <div className="card">
@@ -35,7 +35,7 @@ export default function Retention() {
           </div>
         </div>
         <div className="card-foot">
-          <button className="btn btn-primary btn-sm" onClick={() => toast.success('Retention policy saved (pending backend)')}>
+          <button className="btn btn-primary btn-sm" disabled title="Coming soon: retention persistence backend is not active yet.">
             <Save size={14} /> Save policy
           </button>
         </div>

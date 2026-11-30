@@ -3,6 +3,16 @@ import { format, formatDistanceToNow } from 'date-fns';
 export const formatDate = (d) => d ? format(new Date(d), 'dd MMM yyyy') : '—';
 export const formatDateTime = (d) => d ? format(new Date(d), 'dd MMM yyyy, HH:mm') : '—';
 export const timeAgo = (d) => d ? formatDistanceToNow(new Date(d), { addSuffix: true }) : '—';
+export const humanizeSlug = (value) => {
+  if (typeof value !== 'string') return '—';
+  const text = value.trim();
+  if (!text) return '—';
+  return text
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' · ');
+};
 export const formatBytes = (bytes) => {
   if (!bytes) return '—';
   if (bytes < 1024) return `${bytes} B`;
@@ -40,7 +50,7 @@ export const engagementTypeName = (type) => {
     'internal-audit': 'Other Assurance engagements / Related services',
     ...Object.fromEntries(ENGAGEMENT_TYPES.map(t => [t.value, t.label])),
   };
-  return map[type] || type;
+  return map[type] || humanizeSlug(type);
 };
 export const downloadBlob = (blob, filename) => {
   const url = window.URL.createObjectURL(blob);
