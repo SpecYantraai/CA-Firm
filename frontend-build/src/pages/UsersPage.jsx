@@ -210,6 +210,22 @@ export default function UsersPage() {
     else setLoading(false);
   }, [user?.role]);
 
+  const filteredUsers = useMemo(() => {
+    let next = [...users];
+    const q = String(query || '').trim().toLowerCase();
+    if (q) {
+      next = next.filter((item) => [item.full_name, item.email, item.initials, item.role].some((value) => String(value || '').toLowerCase().includes(q)));
+    }
+    if (statusFilter === 'active') next = next.filter((item) => item.is_active);
+    if (statusFilter === 'deactivated') next = next.filter((item) => !item.is_active);
+    if (roleFilter !== 'all') next = next.filter((item) => item.role === roleFilter);
+    if (sort === 'name-asc') next.sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')));
+    if (sort === 'name-desc') next.sort((a, b) => String(b.full_name || '').localeCompare(String(a.full_name || '')));
+    if (sort === 'created-desc') next.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    if (sort === 'created-asc') next.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+    return next;
+  }, [users, query, statusFilter, roleFilter, sort]);
+
   if (user?.role !== 'Admin') {
     return (
       <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100%', flexDirection:'column', gap:12 }}>
@@ -255,21 +271,6 @@ export default function UsersPage() {
 
   const active = users.filter(u => u.is_active);
   const inactive = users.filter(u => !u.is_active);
-  const filteredUsers = useMemo(() => {
-    let next = [...users];
-    const q = String(query || '').trim().toLowerCase();
-    if (q) {
-      next = next.filter((item) => [item.full_name, item.email, item.initials, item.role].some((value) => String(value || '').toLowerCase().includes(q)));
-    }
-    if (statusFilter === 'active') next = next.filter((item) => item.is_active);
-    if (statusFilter === 'deactivated') next = next.filter((item) => !item.is_active);
-    if (roleFilter !== 'all') next = next.filter((item) => item.role === roleFilter);
-    if (sort === 'name-asc') next.sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')));
-    if (sort === 'name-desc') next.sort((a, b) => String(b.full_name || '').localeCompare(String(a.full_name || '')));
-    if (sort === 'created-desc') next.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
-    if (sort === 'created-asc') next.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
-    return next;
-  }, [users, query, statusFilter, roleFilter, sort]);
 
   return (
     <div style={{ display:'flex', flexDirection:'column', height:'100%', overflow:'hidden' }}>
