@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, CircleAlert, Download, FileSpreadsheet, LoaderCircle, Plus, RefreshCw, Save, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { riskAgentApi } from '../../api';
 import { useAuthStore } from '../../store';
+import { usePersistentState } from '../../preferences';
 import { downloadBlob, formatBytes, getErrorMessage } from '../../utils';
 import './risk-agent.css';
 
@@ -37,14 +38,32 @@ function usePreview(id, operation, payload, enabled = true) {
 export default function RiskAssessmentPanel({ engagement, archived, onPublished }) {
   const id = engagement.engagement_id;
   const user = useAuthStore(s => s.user);
+  const prefScope = useMemo(() => ({ type: 'engagement', engagementId: id }), [id]);
   const [snapshot, setSnapshot] = useState(null);
   const [configuration, setConfiguration] = useState(null);
-  const [step, setStep] = useState(1);
+  const [step, setStep] = usePersistentState('risk.wizard.step', 1, {
+    scope: prefScope,
+    session: true,
+    sync: false,
+    validate: (value) => Number.isInteger(value) && value >= 1 && value <= 7,
+  });
+  const [wizardMode, setWizardMode] = usePersistentState('risk.wizard.mode', 'guided', {
+    scope: prefScope,
+    sync: true,
+    enum: ['guided', 'advanced'],
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const scrollRef = useRef(null);
   useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [step]);
-  const apply = useCallback(data => { setSnapshot(data); setStep(data.state.step); }, []);
+  const apply = useCallback((data) => {
+    setSnapshot(data);
+    setStep((current) => {
+      const next = data?.state?.step || 1;
+      if (!Number.isInteger(current)) return next;
+      return Math.max(1, Math.min(7, Math.max(current, next)));
+    });
+  }, [setStep]);
   const reload = useCallback(async () => {
     try {
       const [assessment, config] = await Promise.all([riskAgentApi.get(id), riskAgentApi.configuration()]);
@@ -106,17 +125,38 @@ export default function RiskAssessmentPanel({ engagement, archived, onPublished 
           {state && !readOnly && stage !== 'running' && <button className="btn btn-outline btn-sm" disabled={busy} onClick={() => { if (confirm('Start a new assessment? Approved working papers and previous uploads will be retained.')) save('reset'); }}><Plus size={14}/>New assessment</button>}
         </div>
       </header>
+      <div className="ai-surface ra-provenance">
+        <span className="badge badge-ai"><Bot size={12}/> AI-assisted</span>
+        <span>Every figure and risk this agent produces is a <strong>draft for professional review</strong>. Nothing is recorded on the file until a Partner or Audit Manager approves it at Gate Review.</span>
+      </div>
       {error && <div className="ra-alert ra-alert-error" role="alert"><CircleAlert size={17}/><span>{error}</span><button className="btn btn-ghost btn-xs" onClick={reload}>Reload</button></div>}
       {configuration?.available === false && <div className="ra-alert ra-alert-error" role="alert"><CircleAlert size={17}/><span>Agent unavailable: {configuration.error}</span></div>}
       {configuration?.available && (!kb?.loaded || !configuration.key_configured) && <div className="ra-alert"><CircleAlert size={17}/><span>{!kb?.loaded ? 'The firm knowledge base is not loaded.' : 'The LLM connection is not configured.'} Contact your firm administrator before running the risk engine.</span></div>}
       {archived && <div className="ra-alert"><ShieldCheck size={17}/><span>This engagement is locked. The saved assessment is read-only.</span></div>}
       {!snapshot ? <div className="ra-loading"><LoaderCircle size={20} className="spin"/>{error ? 'Assessment could not be loaded.' : 'Loading assessment...'}</div> : <>
         <nav className="ra-steps" aria-label="Risk assessment steps">
-          {STEPS.map((label, index) => <button key={label} type="button" aria-current={step === index + 1 ? 'step' : undefined} className={step === index + 1 ? 'active' : ''} disabled={index + 1 > maxStep || busy || stage === 'running'} onClick={() => setStep(index + 1)}>
-            <span>{index + 1 < state.step ? <Check size={13}/> : index + 1}</span>{label}
-          </button>)}
+          {STEPS.map((label, index) => {
+            const stepNo = index + 1;
+            const guidedLocked = wizardMode === 'guided' && stepNo !== step && stepNo !== Math.min(maxStep, step + 1);
+            return (
+              <button
+                key={label}
+                type="button"
+                aria-current={step === stepNo ? 'step' : undefined}
+                className={step === stepNo ? 'active' : ''}
+                disabled={stepNo > maxStep || busy || stage === 'running' || guidedLocked}
+                onClick={() => setStep(stepNo)}
+              >
+                <span>{stepNo < state.step ? <Check size={13}/> : stepNo}</span>{label}
+              </button>
+            );
+          })}
         </nav>
         <div className="ra-step-heading"><span>Step {step} of 7</span><h3>{STEPS[step - 1]}</h3></div>
+        <div className="ra-actions" style={{ marginTop: -6 }}>
+          <button className={`btn btn-sm ${wizardMode === 'guided' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setWizardMode('guided')} disabled={busy || stage === 'running'}>Guided</button>
+          <button className={`btn btn-sm ${wizardMode === 'advanced' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setWizardMode('advanced')} disabled={busy || stage === 'running'}>Advanced</button>
+        </div>
         <div key={`${id}-${snapshot.revision}-${step}`} className="ra-step-content">
           {step === 1 && <DetailsStep engagement={engagement} context={state.context} configuration={configuration} disabled={disabled} onSave={payload => save('details', payload)}/>}
           {step === 2 && <FinancialsStep state={state} disabled={disabled} busy={busy} onUpload={upload} onContinue={() => setStep(3)}/>}
@@ -126,7 +166,7 @@ export default function RiskAssessmentPanel({ engagement, archived, onPublished 
           {step === 6 && <EngineStep state={state} disabled={disabled} configuration={configuration} onRun={() => save('run')} onReview={() => setStep(7)}/>}
           {step === 7 && <GateStep state={state} disabled={disabled} canApprove={['Partner', 'Audit Manager', 'Admin'].includes(user?.role)} onSave={rows => save('review', { rows })} onApprove={rows => save('approve', { rows })} onRun={() => save('run')} onDownload={download}/>}
         </div>
-        <footer className="ra-bottom-bar"><button className="btn btn-ghost" disabled={step === 1 || busy || stage === 'running'} onClick={() => setStep(step - 1)}><ArrowLeft size={14}/>Back</button><span>{busy ? 'Saving...' : stage === 'running' ? 'Risk engine running' : `Saved revision ${snapshot.revision}`}</span></footer>
+        <footer className="ra-bottom-bar"><button className="btn btn-ghost" disabled={step === 1 || busy || stage === 'running'} onClick={() => setStep(step - 1)}><ArrowLeft size={14}/>Back</button><span>{busy ? 'Saving...' : stage === 'running' ? 'Risk engine running' : `Saved revision ${snapshot.revision} · ${wizardMode === 'guided' ? 'Guided mode' : 'Advanced mode'}`}</span></footer>
       </>}
     </div>
   );

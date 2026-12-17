@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
 from typing import Optional
 from app.core.database import get_db
@@ -7,6 +7,7 @@ from app.models.models import Engagement, WorkingPaper, ReviewNote, SignOff, Sec
 from app.schemas.schemas import SearchResult, EngagementOut, WPOut, ClosureChecklist, ClosureChecklistItem
 from app.core.config import CLOSURE_CHECKLIST
 from app.services.initials import display_initials
+from app.core.deps import can_access_engagement
 
 router = APIRouter(tags=["search-closure"])
 
@@ -43,6 +44,7 @@ def search(
 ):
     # Scope engagements by role
     eng_q = db.query(Engagement)
+    eng_q = eng_q.filter(Engagement.deleted_at == None)
     if current_user.role in ("Articled Assistant", "Audit Executive"):
         assigned_ids = [eu.engagement_id for eu in
                         db.query(EngagementUser).filter(EngagementUser.user_id == current_user.user_id).all()]
@@ -54,6 +56,7 @@ def search(
 
     # WP search
     wp_q = db.query(WorkingPaper).filter(WorkingPaper.is_deleted == False)
+    wp_q = wp_q.join(Engagement, Engagement.engagement_id == WorkingPaper.engagement_id).filter(Engagement.deleted_at == None)
     if current_user.role in ("Articled Assistant", "Audit Executive"):
         assigned_ids = [eu.engagement_id for eu in
                         db.query(EngagementUser).filter(EngagementUser.user_id == current_user.user_id).all()]
@@ -87,6 +90,14 @@ def get_closure_checklist(
     current_user: User = Depends(require_roles("Audit Manager", "Partner", "Admin")),
     db: Session = Depends(get_db)
 ):
+    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
+    if not eng:
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None and current_user.role != "Admin":
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if not can_access_engagement(eng, current_user, db):
+        raise HTTPException(status_code=403, detail={"error": "Access denied", "code": "INSUFFICIENT_ROLE"})
+
     sections = {s.section_code: s for s in
                 db.query(Section).filter(Section.engagement_id == engagement_id).all()}
     all_wps = db.query(WorkingPaper).filter(
@@ -180,6 +191,14 @@ def get_events(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
+    if not eng:
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None and current_user.role != "Admin":
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if not can_access_engagement(eng, current_user, db):
+        raise HTTPException(status_code=403, detail={"error": "Access denied", "code": "INSUFFICIENT_ROLE"})
+
     from app.models.models import EventLog
     events = db.query(EventLog).filter(
         EventLog.engagement_id == engagement_id

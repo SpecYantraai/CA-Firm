@@ -51,6 +51,10 @@ flowchart LR
 
 See [Agent Setup and Integration Details](docs/RISK_ASSESSMENT_INTEGRATION.md)
 for configuration, original parser behavior, persistence and verification.
+For machine-to-machine transfer and resume instructions, see
+[Environment Migration Runbook](docs/ENVIRONMENT_MIGRATION_RUNBOOK.md).
+For a shareable deep-dive of architecture, workflow, implementation status and
+next steps, see [Risk Assessment Agent Detailed Explainer](docs/RISK_ASSESSMENT_AGENT_DETAILED_EXPLAINER.md).
 
 ## Other Application Features
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import test_risk_agent as helpers
+from tests import test_risk_agent as helpers
 from app.api.v1.endpoints import agent_settings
 from app.models.models import AppSetting
 from app.services import agent_model_settings

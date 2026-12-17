@@ -1,7 +1,8 @@
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { userApi } from '../api';
 import { useAuthStore } from '../store';
+import { usePersistentState } from '../preferences';
 import { formatDate, initials, getErrorMessage } from '../utils';
 import { Plus, X, UserX, Edit3, RotateCcw, KeyRound } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -193,6 +194,11 @@ export default function UsersPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [tempPassword, setTempPassword] = useState('');
+  const prefScope = useMemo(() => ({ type: 'page', page: 'users' }), []);
+  const [query, setQuery] = usePersistentState('query', '', { scope: prefScope, sync: true, validate: (value) => typeof value === 'string' });
+  const [statusFilter, setStatusFilter] = usePersistentState('statusFilter', 'all', { scope: prefScope, sync: true, enum: ['all', 'active', 'deactivated'] });
+  const [roleFilter, setRoleFilter] = usePersistentState('roleFilter', 'all', { scope: prefScope, sync: true, validate: (value) => value === 'all' || ROLES.includes(value) });
+  const [sort, setSort] = usePersistentState('sort', 'name-asc', { scope: prefScope, sync: true, enum: ['name-asc', 'name-desc', 'created-desc', 'created-asc'] });
 
   const load = () => {
     setLoading(true);
@@ -204,9 +210,25 @@ export default function UsersPage() {
     else setLoading(false);
   }, [user?.role]);
 
+  const filteredUsers = useMemo(() => {
+    let next = [...users];
+    const q = String(query || '').trim().toLowerCase();
+    if (q) {
+      next = next.filter((item) => [item.full_name, item.email, item.initials, item.role].some((value) => String(value || '').toLowerCase().includes(q)));
+    }
+    if (statusFilter === 'active') next = next.filter((item) => item.is_active);
+    if (statusFilter === 'deactivated') next = next.filter((item) => !item.is_active);
+    if (roleFilter !== 'all') next = next.filter((item) => item.role === roleFilter);
+    if (sort === 'name-asc') next.sort((a, b) => String(a.full_name || '').localeCompare(String(b.full_name || '')));
+    if (sort === 'name-desc') next.sort((a, b) => String(b.full_name || '').localeCompare(String(a.full_name || '')));
+    if (sort === 'created-desc') next.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    if (sort === 'created-asc') next.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+    return next;
+  }, [users, query, statusFilter, roleFilter, sort]);
+
   if (user?.role !== 'Admin') {
     return (
-      <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100vh', flexDirection:'column', gap:12 }}>
+      <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100%', flexDirection:'column', gap:12 }}>
         <div style={{ fontSize:15, fontWeight:600, color:'var(--text-secondary)' }}>Access Denied</div>
         <div style={{ fontSize:13, color:'var(--text-muted)' }}>Only Admins can manage users</div>
       </div>
@@ -251,7 +273,7 @@ export default function UsersPage() {
   const inactive = users.filter(u => !u.is_active);
 
   return (
-    <div style={{ display:'flex', flexDirection:'column', height:'100vh', overflow:'hidden' }}>
+    <div style={{ display:'flex', flexDirection:'column', height:'100%', overflow:'hidden' }}>
       {showCreate && (
         <CreateUserModal onClose={() => setShowCreate(false)} onCreated={() => { load(); }}/>
       )}
@@ -281,9 +303,25 @@ export default function UsersPage() {
       <div className="page-header">
         <div className="page-header-left">
           <h1 className="page-title">User Management</h1>
-          <p className="page-subtitle">{active.length} active · {inactive.length} deactivated · Bcrypt auth · 8hr sessions</p>
+          <p className="page-subtitle">{active.length} active · {inactive.length} deactivated · {filteredUsers.length} shown · Bcrypt auth · 8hr sessions</p>
         </div>
         <div className="page-actions">
+          <input className="input" placeholder="Search users" value={query} onChange={(event) => setQuery(event.target.value)} style={{ minWidth: 220 }} />
+          <select className="select" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="deactivated">Deactivated</option>
+          </select>
+          <select className="select" value={roleFilter} onChange={(event) => setRoleFilter(event.target.value)}>
+            <option value="all">All roles</option>
+            {ROLES.map((role) => <option key={role} value={role}>{role}</option>)}
+          </select>
+          <select className="select" value={sort} onChange={(event) => setSort(event.target.value)}>
+            <option value="name-asc">Name A-Z</option>
+            <option value="name-desc">Name Z-A</option>
+            <option value="created-desc">Newest</option>
+            <option value="created-asc">Oldest</option>
+          </select>
           <button className="btn btn-primary" onClick={() => setShowCreate(true)}>
             <Plus size={15}/> New User
           </button>
@@ -310,7 +348,7 @@ export default function UsersPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map(u => (
+                  {filteredUsers.map(u => (
                     <tr key={u.user_id} style={{ opacity: u.is_active ? 1 : 0.55 }}>
                       <td>
                         <div style={{ display:'flex', alignItems:'center', gap:10 }}>

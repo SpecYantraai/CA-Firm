@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { searchApi } from '../api';
 import { useAppStore } from '../store';
+import { usePersistentState } from '../preferences';
 import { statusBadgeClass, formatDate, formatBytes, getErrorMessage } from '../utils';
 import { Search, FileText } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -9,8 +10,9 @@ import toast from 'react-hot-toast';
 export default function SearchPage() {
   const navigate = useNavigate();
   const { setCurrentEngagement } = useAppStore();
-  const [query, setQuery] = useState('');
-  const [wpNumber, setWpNumber] = useState('');
+  const prefScope = useMemo(() => ({ type: 'page', page: 'search' }), []);
+  const [query, setQuery] = usePersistentState('query', '', { scope: prefScope, session: true, sync: false });
+  const [wpNumber, setWpNumber] = usePersistentState('wpNumber', '', { scope: prefScope, session: true, sync: false });
   const [results, setResults] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -34,7 +36,7 @@ export default function SearchPage() {
   };
 
   return (
-    <div style={{ display:'flex', flexDirection:'column', height:'100vh', overflow:'hidden' }}>
+    <div style={{ display:'flex', flexDirection:'column', height:'100%', overflow:'hidden' }}>
       <div className="page-header">
         <div className="page-header-left">
           <h1 className="page-title">Search</h1>
@@ -65,6 +67,13 @@ export default function SearchPage() {
             <div style={{ fontSize:11, color:'var(--text-muted)', marginTop:10 }}>
               Results returned in under 3 seconds for up to 40 engagements and 10,000 WPs (NFR-004)
             </div>
+            {(query || wpNumber) && (
+              <div style={{ marginTop: 10 }}>
+                <button className="btn btn-ghost btn-xs" type="button" onClick={() => { setQuery(''); setWpNumber(''); setResults(null); }}>
+                  Clear search
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

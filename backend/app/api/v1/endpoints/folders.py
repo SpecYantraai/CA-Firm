@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 import re
 from app.core.database import get_db
-from app.core.deps import get_current_user, require_roles
+from app.core.deps import get_current_user, require_roles, can_access_engagement
 from app.models.models import Folder, WorkingPaper, Section, User, Engagement
 from app.schemas.schemas import FolderCreate, FolderRename, FolderOut, WPOut
 from app.services.numbering import assign_wp_number
@@ -77,6 +77,14 @@ def get_folder_tree(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
+    if not eng:
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None and current_user.role != "Admin":
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if not can_access_engagement(eng, current_user, db):
+        raise HTTPException(status_code=403, detail={"error": "Access denied", "code": "INSUFFICIENT_ROLE"})
+
     folders = db.query(Folder).filter(Folder.engagement_id == engagement_id).all()
     wps = db.query(WorkingPaper).filter(
         WorkingPaper.engagement_id == engagement_id,
@@ -107,6 +115,8 @@ def create_folder(
     eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
     if not eng:
         raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
     if eng.status == "Archived":
         raise HTTPException(status_code=400, detail={"error": "Engagement is archived", "code": "ENGAGEMENT_ARCHIVED"})
 
@@ -196,6 +206,8 @@ def rename_folder(
     eng = db.query(Engagement).filter(Engagement.engagement_id == folder.engagement_id).first()
     if not eng or eng.status == "Archived":
         raise HTTPException(status_code=400, detail={"error": "Engagement is archived", "code": "ENGAGEMENT_ARCHIVED"})
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
 
     from app.core.deps import get_user_engagement_role, is_section_locked
     eng_role = get_user_engagement_role(db, folder.engagement_id, current_user)
@@ -230,6 +242,8 @@ def delete_folder(
     eng = db.query(Engagement).filter(Engagement.engagement_id == folder.engagement_id).first()
     if not eng or eng.status == "Archived":
         raise HTTPException(status_code=400, detail={"error": "Engagement is archived", "code": "ENGAGEMENT_ARCHIVED"})
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
 
     from app.core.deps import get_user_engagement_role, is_section_locked
     eng_role = get_user_engagement_role(db, folder.engagement_id, current_user)

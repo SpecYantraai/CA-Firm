@@ -1,0 +1,9 @@
+{
+  "revision": 0,
+  "confirmed_mcotabds": [
+    "Revenue"
+  ],
+  "tvt_transaction_counts": {
+    "Revenue": 100
+  }
+}

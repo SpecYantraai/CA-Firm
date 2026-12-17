@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     RETENTION_YEARS: int = 7
     PUBLIC_BACKEND_URL: str = "http://localhost:8000"
     DOCUMENT_EDITOR_URL: str = ""
+    RISK_AGENT_ENABLED: bool = True
+    RISK_AGENT_REDACTION_ENABLED: bool = False
+    RISK_AGENT_REQUIRE_DIFFERENT_APPROVER: bool = False
+    RISK_AGENT_RUN_CAP_PER_ENGAGEMENT_PER_DAY: int = 20
+    RISK_AGENT_ALLOWED_MODELS: str = ""
 
     @property
     def allowed_origins_list(self) -> List[str]:
@@ -24,6 +29,12 @@ class Settings(BaseSettings):
     @property
     def max_file_size_bytes(self) -> int:
         return self.MAX_FILE_SIZE_MB * 1024 * 1024
+
+    @property
+    def risk_agent_allowed_models_list(self) -> List[str]:
+        if not self.RISK_AGENT_ALLOWED_MODELS.strip():
+            return []
+        return [x.strip() for x in self.RISK_AGENT_ALLOWED_MODELS.split(",") if x.strip()]
 
     class Config:
         env_file = ".env"

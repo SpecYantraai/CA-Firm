@@ -1,0 +1,35 @@
+{
+  "endpoint": "POST /engagements/{engagement_id}/risk-agent/financials",
+  "constraints": {
+    "min_files": 1,
+    "max_files": 20,
+    "allowed_extensions": [
+      ".xlsx",
+      ".xls",
+      ".docx",
+      ".doc"
+    ]
+  },
+  "scenarios": [
+    {
+      "id": "count_0",
+      "file_count": 0,
+      "expected": "HTTP 400"
+    },
+    {
+      "id": "count_1",
+      "file_count": 1,
+      "expected": "Passes count gate"
+    },
+    {
+      "id": "count_20",
+      "file_count": 20,
+      "expected": "Passes count gate"
+    },
+    {
+      "id": "count_21",
+      "file_count": 21,
+      "expected": "HTTP 400"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "revision": 0,
+  "rows": [
+    {
+      "key": "row-1",
+      "assertion": "Existence",
+      "risk": "Synthetic risk",
+      "controls": [
+        "Synthetic control"
+      ],
+      "procedures": [
+        "Synthetic procedure"
+      ],
+      "accepted": false,
+      "is_significant_risk": false,
+      "significant_confirmed": false,
+      "risk_rating": "moderate",
+      "downgrade_reason": null,
+      "checklist_ref": "CHK-1",
+      "continuity_confirmed": false,
+      "continuity_source": null,
+      "decision_text": null
+    }
+  ]
+}

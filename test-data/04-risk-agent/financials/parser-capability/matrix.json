@@ -1,0 +1,30 @@
+{
+  "endpoint": "POST /engagements/{engagement_id}/risk-agent/financials",
+  "note": "Extension gate and parser capability are different concerns.",
+  "cases": [
+    {
+      "extension": ".xlsx",
+      "extension_gate": "pass",
+      "parser_expectation": "pass with real XLSX workbook",
+      "example": "parser-capability/financial-statement-parser-valid.xlsx"
+    },
+    {
+      "extension": ".xls",
+      "extension_gate": "pass",
+      "parser_expectation": "fail in current runtime because openpyxl does not support BIFF .xls",
+      "example": "extensions-valid/financial-statement-valid.xls"
+    },
+    {
+      "extension": ".docx",
+      "extension_gate": "pass",
+      "parser_expectation": "pass with real DOCX",
+      "example": "parser-capability/financial-statement-parser-valid.docx"
+    },
+    {
+      "extension": ".doc",
+      "extension_gate": "pass",
+      "parser_expectation": "may fail unless converted/compatible; current parser uses python-docx loader",
+      "example": "extensions-valid/financial-statement-valid.doc"
+    }
+  ]
+}

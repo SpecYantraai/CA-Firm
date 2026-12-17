@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
+from pydantic import BaseModel, Field
 import os
 import secrets
 import pathlib
@@ -11,7 +12,8 @@ from app.core.database import get_db
 from app.core.deps import get_current_user, require_roles, can_access_engagement
 from app.models.models import (
     Engagement, Section, Folder, WorkingPaper, EngagementUser, User, ReviewNote,
-    FileVersion, FinalAuditArchive, ESignatureRequest, ClientRequest, ClientRequestComment
+    FileVersion, FinalAuditArchive, ESignatureRequest, ClientRequest, ClientRequestComment,
+    RiskAssessmentSession,
 )
 from app.schemas.schemas import (
     EngagementCreate, EngagementOut, EngagementDetail, RollForwardRequest,
@@ -21,6 +23,10 @@ from app.schemas.schemas import (
     ClientRequestCommentCreate, ClientRequestCommentOut
 )
 from app.services.events import emit_event
+from app.services import notifications as notification_service
+from app.services import risk_agent as bridge
+from app.services.app_settings import get_engagement_bin_retention_days
+from app.services import engagement_bin
 from app.services.audit_file_templates import create_standard_audit_file
 from app.services.quality_checks import run_quality_checks
 from app.services.final_assembly import build_final_archive, post_assembly_changes
@@ -52,13 +58,70 @@ def client_request_to_out(db: Session, req: ClientRequest) -> ClientRequestOut:
     ).count()
     return result
 
-def get_engagement_or_404(db: Session, engagement_id: str, current_user: User) -> Engagement:
+def get_engagement_or_404(db: Session, engagement_id: str, current_user: User, *, include_deleted_admin: bool = False) -> Engagement:
     eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
     if not eng:
         raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None:
+        if current_user.role != "Admin":
+            raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+        if not include_deleted_admin:
+            raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
     if not can_access_engagement(eng, current_user, db):
         raise HTTPException(status_code=403, detail={"error": "Access denied", "code": "INSUFFICIENT_ROLE"})
     return eng
+
+
+class EngagementDeleteRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=2000)
+    confirm_client_name: str = Field(min_length=1, max_length=255)
+    confirm_sensitive_delete: bool = False
+
+
+class EngagementPurgeRequest(BaseModel):
+    confirm_client_name: str = Field(min_length=1, max_length=255)
+
+
+class WorkflowOverrideUpdate(BaseModel):
+    reason: str = Field(min_length=8, max_length=500)
+
+
+def _engagement_size_stats(db: Session, engagement_id: str) -> tuple[int, int]:
+    files = db.query(WorkingPaper).filter(WorkingPaper.engagement_id == engagement_id).all()
+    file_count = len(files)
+    size_bytes = int(sum((row.file_size_bytes or 0) for row in files))
+
+    archives = db.query(FinalAuditArchive).filter(FinalAuditArchive.engagement_id == engagement_id).all()
+    size_bytes += int(sum((row.file_size_bytes or 0) for row in archives))
+
+    client_files = db.query(ClientRequest).filter(ClientRequest.engagement_id == engagement_id).all()
+    for row in client_files:
+        if row.uploaded_file_size:
+            file_count += 1
+            size_bytes += int(row.uploaded_file_size)
+    return file_count, size_bytes
+
+
+def _engagement_delete_risks(db: Session, engagement_id: str) -> dict:
+    approved_wps = db.query(WorkingPaper).filter(
+        WorkingPaper.engagement_id == engagement_id,
+        WorkingPaper.review_status == "Finalised",
+        WorkingPaper.is_deleted == False,
+    ).count()
+    completed_esign = db.query(ESignatureRequest).filter(
+        ESignatureRequest.engagement_id == engagement_id,
+        ESignatureRequest.status == "Signed",
+    ).count()
+    ra = db.get(RiskAssessmentSession, engagement_id)
+    approved_risk = bool((ra and (ra.state or {}).get("stage") == "approved"))
+    running_risk = bool(ra and (ra.state or {}).get("stage") == "running" and not bridge.interrupted_run(ra.state or {}))
+    return {
+        "approved_wps": approved_wps,
+        "completed_esign": completed_esign,
+        "approved_risk_assessment": approved_risk,
+        "running_risk_assessment": running_risk,
+        "has_sensitive_history": approved_wps > 0 or completed_esign > 0 or approved_risk,
+    }
 
 @router.get("", response_model=list[EngagementOut])
 def list_engagements(
@@ -69,6 +132,7 @@ def list_engagements(
     db: Session = Depends(get_db)
 ):
     q = db.query(Engagement)
+    q = q.filter(Engagement.deleted_at == None)
 
     # Role-based scoping
     if current_user.role in ("Articled Assistant", "Audit Executive"):
@@ -97,7 +161,8 @@ def create_engagement(
 
     dup = db.query(Engagement).filter(
         Engagement.client_name == payload.client_name,
-        Engagement.financial_year == payload.financial_year
+        Engagement.financial_year == payload.financial_year,
+        Engagement.deleted_at == None,
     ).first()
     if dup:
         raise HTTPException(status_code=409, detail={"error": "Duplicate engagement", "code": "DUPLICATE"})
@@ -141,11 +206,9 @@ def get_engagement(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
-    if not eng:
-        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
-    if not can_access_engagement(eng, current_user, db):
-        raise HTTPException(status_code=403, detail={"error": "Access denied", "code": "INSUFFICIENT_ROLE"})
+    eng = get_engagement_or_404(db, engagement_id, current_user, include_deleted_admin=True)
+    if eng.deleted_at is not None and current_user.role == "Admin":
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
     from app.schemas.schemas import SectionOut
     result = EngagementDetail.model_validate(eng)
     sections = db.query(Section).filter(
@@ -316,6 +379,27 @@ async def upload_client_request_file(
     req.status = "Received"
     emit_event(db, "client_request.uploaded", current_user.user_id, current_user.full_name,
                engagement_id=req.engagement_id, payload={"request_id": req.request_id, "filename": safe_filename})
+
+    recipients = notification_service.engagement_recipient_ids(
+        db,
+        req.engagement_id,
+        include_privileged=True,
+        exclude_user_ids=[current_user.user_id],
+    )
+    for recipient_id in recipients:
+        notification_service.create_notification(
+            db,
+            user_id=recipient_id,
+            event_type="client_request.reply",
+            category="client",
+            title="Client uploaded requested document",
+            message=f"{req.title}: {safe_filename}",
+            engagement_id=req.engagement_id,
+            action_url=f"/engagements/{req.engagement_id}",
+            needs_action=True,
+            payload={"request_id": req.request_id, "filename": safe_filename},
+        )
+
     db.commit()
     db.refresh(req)
     return {"data": client_request_to_out(db, req), "message": "Client document uploaded"}
@@ -524,6 +608,226 @@ def cancel_e_signature_request(
     db.refresh(req)
     return {"data": ESignatureOut.model_validate(req), "message": "E-signature request cancelled"}
 
+
+@router.patch("/{engagement_id}/delete")
+def soft_delete_engagement(
+    engagement_id: str,
+    payload: EngagementDeleteRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
+    if not eng:
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found", "code": "NOT_FOUND"})
+
+    if current_user.role != "Admin":
+        emit_event(
+            db,
+            "engagement.delete.denied",
+            current_user.user_id,
+            current_user.full_name,
+            engagement_id=engagement_id,
+            payload={"reason": "insufficient_role"},
+        )
+        db.commit()
+        raise HTTPException(status_code=403, detail={"error": "Only Admin can move engagements to Bin", "code": "INSUFFICIENT_ROLE"})
+
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=409, detail={"error": "Engagement is already in the Bin", "code": "ALREADY_DELETED"})
+
+    if payload.confirm_client_name.strip() != eng.client_name:
+        raise HTTPException(status_code=400, detail={"error": "Client-name confirmation does not match", "code": "CONFIRMATION_MISMATCH"})
+
+    risks = _engagement_delete_risks(db, engagement_id)
+    if risks["running_risk_assessment"]:
+        raise HTTPException(status_code=409, detail={"error": "Cannot delete while risk engine is running", "code": "RISK_RUN_IN_PROGRESS"})
+    if risks["has_sensitive_history"] and not payload.confirm_sensitive_delete:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "This engagement contains approved/signed artifacts. Confirm sensitive delete explicitly.",
+                "code": "SENSITIVE_DELETE_CONFIRM_REQUIRED",
+                "risk_summary": risks,
+            },
+        )
+
+    retention_days = get_engagement_bin_retention_days(db)
+    engagement_bin.mark_engagement_deleted(
+        eng,
+        deleted_by=current_user.user_id,
+        reason=payload.reason.strip(),
+        retention_days=retention_days,
+    )
+    emit_event(
+        db,
+        "engagement.deleted",
+        current_user.user_id,
+        current_user.full_name,
+        engagement_id=engagement_id,
+        payload={"reason": payload.reason.strip(), "purge_after": eng.purge_after.isoformat() if eng.purge_after else None},
+    )
+
+    recipients = notification_service.engagement_recipient_ids(
+        db,
+        engagement_id,
+        include_privileged=True,
+        exclude_user_ids=[current_user.user_id],
+    )
+    for user_id in recipients:
+        notification_service.create_notification(
+            db,
+            user_id=user_id,
+            event_type="engagement.deleted",
+            category="admin",
+            title="Engagement moved to Bin",
+            message=f"{eng.client_name} / FY {eng.financial_year} was moved to Bin.",
+            engagement_id=engagement_id,
+            action_url="/engagements",
+            needs_action=False,
+            payload={"deleted_by": current_user.full_name},
+        )
+
+    db.commit()
+    return {
+        "data": {
+            "engagement_id": eng.engagement_id,
+            "deleted_at": eng.deleted_at,
+            "purge_after": eng.purge_after,
+            "retention_days": retention_days,
+        },
+        "message": "Engagement moved to Bin",
+    }
+
+
+@router.get("/admin/bin")
+def list_bin(
+    search: Optional[str] = Query(None),
+    current_user: User = Depends(require_roles("Admin")),
+    db: Session = Depends(get_db),
+):
+    rows = db.query(Engagement).filter(Engagement.deleted_at != None).order_by(Engagement.deleted_at.desc()).all()
+    if search:
+        term = search.strip().lower()
+        rows = [row for row in rows if term in (row.client_name or "").lower() or term in (row.financial_year or "").lower()]
+
+    now = datetime.utcnow()
+    data = []
+    for row in rows:
+        deleted_by = db.query(User).filter(User.user_id == row.deleted_by).first() if row.deleted_by else None
+        file_count, size_bytes = _engagement_size_stats(db, row.engagement_id)
+        days_remaining = None
+        if row.purge_after:
+            days_remaining = max(0, (row.purge_after - now).days)
+        data.append(
+            {
+                "engagement_id": row.engagement_id,
+                "client_name": row.client_name,
+                "financial_year": row.financial_year,
+                "deleted_at": row.deleted_at,
+                "deleted_by": deleted_by.full_name if deleted_by else row.deleted_by,
+                "delete_reason": row.delete_reason,
+                "purge_after": row.purge_after,
+                "days_remaining": days_remaining,
+                "file_count": file_count,
+                "size_bytes": size_bytes,
+            }
+        )
+    return {"data": data}
+
+
+@router.post("/{engagement_id}/restore")
+def restore_from_bin(
+    engagement_id: str,
+    current_user: User = Depends(require_roles("Admin")),
+    db: Session = Depends(get_db),
+):
+    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
+    if not eng or eng.deleted_at is None:
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found in Bin", "code": "NOT_FOUND"})
+
+    conflict = db.query(Engagement).filter(
+        Engagement.engagement_id != engagement_id,
+        Engagement.deleted_at == None,
+        Engagement.client_name == eng.client_name,
+        Engagement.financial_year == eng.financial_year,
+    ).first()
+    if conflict:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "Restore conflict: active engagement already exists with same client and FY",
+                "code": "RESTORE_CONFLICT",
+                "conflict_engagement_id": conflict.engagement_id,
+            },
+        )
+
+    engagement_bin.restore_engagement(eng)
+    emit_event(
+        db,
+        "engagement.restored",
+        current_user.user_id,
+        current_user.full_name,
+        engagement_id=engagement_id,
+        payload={},
+    )
+    db.commit()
+    return {"data": EngagementOut.model_validate(eng), "message": "Engagement restored from Bin"}
+
+
+@router.delete("/{engagement_id}/purge")
+def purge_engagement_now(
+    engagement_id: str,
+    payload: EngagementPurgeRequest,
+    current_user: User = Depends(require_roles("Admin")),
+    db: Session = Depends(get_db),
+):
+    eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
+    if not eng or eng.deleted_at is None:
+        raise HTTPException(status_code=404, detail={"error": "Engagement not found in Bin", "code": "NOT_FOUND"})
+    if payload.confirm_client_name.strip() != eng.client_name:
+        raise HTTPException(status_code=400, detail={"error": "Client-name confirmation does not match", "code": "CONFIRMATION_MISMATCH"})
+
+    summary = engagement_bin.hard_delete_engagement(db, eng, dry_run=False)
+    emit_event(
+        db,
+        "engagement.purged",
+        current_user.user_id,
+        current_user.full_name,
+        engagement_id=summary.engagement_id,
+        payload={"file_paths_deleted": summary.file_paths_deleted, "bytes_reclaimed": summary.bytes_reclaimed},
+    )
+    db.commit()
+    return {"data": summary.__dict__, "message": "Engagement permanently deleted"}
+
+
+@router.post("/admin/bin/purge-run")
+def run_bin_purge(
+    dry_run: bool = Query(True),
+    current_user: User = Depends(require_roles("Admin")),
+    db: Session = Depends(get_db),
+):
+    now = datetime.utcnow()
+    rows = db.query(Engagement).filter(
+        Engagement.deleted_at != None,
+        Engagement.purge_after != None,
+        Engagement.purge_after <= now,
+    ).all()
+
+    summaries = []
+    for row in rows:
+        summary = engagement_bin.hard_delete_engagement(db, row, dry_run=dry_run)
+        summaries.append(summary.__dict__)
+        emit_event(
+            db,
+            "engagement.purge.run",
+            current_user.user_id,
+            current_user.full_name,
+            engagement_id=summary.engagement_id,
+            payload={"dry_run": dry_run, "file_paths_deleted": summary.file_paths_deleted, "bytes_reclaimed": summary.bytes_reclaimed},
+        )
+    db.commit()
+    return {"data": {"dry_run": dry_run, "count": len(summaries), "items": summaries}}
+
 @router.patch("/{engagement_id}/archive")
 def archive_engagement(
     engagement_id: str,
@@ -533,6 +837,8 @@ def archive_engagement(
     eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
     if not eng:
         raise HTTPException(status_code=404, detail={"error": "Not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
 
     # Check closure checklist
     open_notes = db.query(ReviewNote).filter(
@@ -559,6 +865,8 @@ def reopen_engagement(
     eng = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
     if not eng:
         raise HTTPException(status_code=404, detail={"error": "Not found", "code": "NOT_FOUND"})
+    if eng.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
     eng.status = "Active"
     eng.reopened_at = datetime.utcnow()
     eng.reopened_by = current_user.user_id
@@ -577,6 +885,8 @@ def roll_forward(
     prior = db.query(Engagement).filter(Engagement.engagement_id == engagement_id).first()
     if not prior:
         raise HTTPException(status_code=404, detail={"error": "Prior engagement not found", "code": "NOT_FOUND"})
+    if prior.deleted_at is not None:
+        raise HTTPException(status_code=410, detail={"error": "This engagement is in the Bin", "code": "ENGAGEMENT_IN_BIN"})
 
     dup = db.query(Engagement).filter(
         Engagement.client_name == prior.client_name,
@@ -619,6 +929,7 @@ def roll_forward(
 @router.patch("/{engagement_id}/toggle-workflow-override")
 def toggle_workflow_override(
     engagement_id: str,
+    payload: WorkflowOverrideUpdate,
     current_user: User = Depends(require_roles("Partner", "Admin")),
     db: Session = Depends(get_db)
 ):
@@ -632,8 +943,9 @@ def toggle_workflow_override(
     db.commit()
     db.refresh(eng)
     status_str = "enabled" if eng.workflow_override else "disabled"
+    reason = (payload.reason or "").strip()
     emit_event(db, "engagement.workflow_override", current_user.user_id, current_user.full_name,
-               engagement_id=engagement_id, payload={"override": eng.workflow_override})
+               engagement_id=engagement_id, payload={"override": eng.workflow_override, "reason": reason})
     db.commit()
     return {"data": EngagementOut.model_validate(eng), "message": f"Workflow override {status_str}."}
 

@@ -72,10 +72,23 @@ class ReviewRow(BaseModel):
     risk: str = Field(max_length=20000)
     controls: list[str] = Field(max_length=200)
     procedures: list[str] = Field(max_length=200)
+    accepted: bool = False
+    is_significant_risk: bool = False
+    significant_confirmed: bool = False
+    risk_rating: Literal["low", "moderate", "high", "significant"] = "moderate"
+    downgrade_reason: str | None = Field(default=None, max_length=20000)
+    checklist_ref: str | None = None
+    continuity_confirmed: bool = False
+    continuity_source: str | None = Field(default=None, max_length=20000)
+    decision_text: str | None = Field(default=None, max_length=20000)
 
 
 class Review(Revision):
     rows: list[ReviewRow] = Field(min_length=1, max_length=3000)
+
+
+class RunRequest(Revision):
+    idempotency_key: str | None = Field(default=None, max_length=200)
 
 
 def invoke(operation, data=None, **kwargs):
@@ -98,6 +111,8 @@ def editable(db, engagement_id, user, revision, allow_approved=False):
 
 
 def commit_state(db, engagement, state, revision, user, event="agent.risk.draft_saved"):
+    bridge.ensure_artifacts(state)
+    bridge.append_event_trail(state, event, {"revision": revision + 1, "stage": state.get("stage")})
     bridge.save_state(db, engagement.engagement_id, state, revision, user.user_id)
     emit_event(db, event, user.user_id, user.full_name, engagement_id=engagement.engagement_id,
                payload={"step": state["step"], "revision": revision + 1})
@@ -161,6 +176,8 @@ def save_details(engagement_id: str, payload: Details, user: User = Depends(get_
     state["context"].update(payload.model_dump(exclude={"revision"}))
     state["context"].update(engagement_id=engagement_id, client_name=engagement.client_name, financial_year=engagement.financial_year)
     state["step"] = 2
+    bridge.bump_artifact(state, "engagement_context", "draft")
+    state["required_engagement_context_version"] = bridge.ensure_artifacts(state)["engagement_context"]["version"]
     return commit_state(db, engagement, state, payload.revision, user)
 
 
@@ -188,6 +205,8 @@ def upload_financials(engagement_id: str, revision: int = Form(..., ge=0), files
         state["context"].pop(key, None)
     state["context"].update(document_paths=[item["path"] for item in documents],
         documents_read=parsed["documents_read"], documents_failed=parsed["documents_failed"])
+    bridge.bump_artifact(state, "engagement_context", "draft")
+    state["required_engagement_context_version"] = bridge.ensure_artifacts(state)["engagement_context"]["version"]
     return commit_state(db, engagement, state, revision, user, "agent.risk.financials_uploaded")
 
 
@@ -220,6 +239,8 @@ def save_materiality(engagement_id: str, payload: MaterialitySave, user: User = 
     for key in ("thresholds", "confirmed_mcotabds", "tvt_transaction_counts"):
         state["context"].pop(key, None)
     state.update(step=4, candidates=[])
+    bridge.bump_artifact(state, "engagement_context", "draft")
+    state["required_engagement_context_version"] = bridge.ensure_artifacts(state)["engagement_context"]["version"]
     return commit_state(db, engagement, state, payload.revision, user)
 
 
@@ -241,6 +262,8 @@ def save_thresholds(engagement_id: str, payload: Thresholds, user: User = Depend
     state["candidates"] = invoke("scope", {"thresholds": state["context"]["thresholds"], "materiality": mat,
         "parsed_fs": state["parsed_fs"], "financials": state["financials"]})
     state["step"] = 5
+    bridge.bump_artifact(state, "engagement_context", "draft")
+    state["required_engagement_context_version"] = bridge.ensure_artifacts(state)["engagement_context"]["version"]
     return commit_state(db, engagement, state, payload.revision, user)
 
 
@@ -277,27 +300,63 @@ def save_scope(engagement_id: str, payload: Scope, user: User = Depends(get_curr
     state["context"].update(confirmed_mcotabds=list(dict.fromkeys(payload.confirmed_mcotabds)), tvt_transaction_counts=counts,
         tvt_per_account=invoke("tvt", {"pm": state["context"]["thresholds"]["pm"], "counts": counts}))
     state["step"] = 6
+    bridge.bump_artifact(state, "engagement_context", "under_review")
+    state["required_engagement_context_version"] = bridge.ensure_artifacts(state)["engagement_context"]["version"]
     return commit_state(db, engagement, state, payload.revision, user)
 
 
 @router.post(PREFIX + "/run", status_code=202)
-def run(engagement_id: str, payload: Revision, tasks: BackgroundTasks, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def run(engagement_id: str, payload: RunRequest, tasks: BackgroundTasks, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement, state = editable(db, engagement_id, user, payload.revision)
+    if not settings.RISK_AGENT_ENABLED:
+        raise HTTPException(503, "Risk Assessment Agent runs are disabled by firm policy. Use manual workflow.")
+    if state.get("stage") == "running" and not bridge.interrupted_run(state):
+        raise HTTPException(409, "The risk engine is already running for this engagement.")
+    if payload.idempotency_key and payload.idempotency_key == state.get("last_run_idempotency_key") and state.get("stage") in {"running", "complete"}:
+        return bridge.public_session(db, engagement)
+    now = datetime.now(timezone.utc)
+    history = state.get("run_history", [])
+    day_history = []
+    for item in history:
+        try:
+            ts = datetime.fromisoformat(item)
+            if (now - ts).total_seconds() <= 86400:
+                day_history.append(item)
+        except (ValueError, TypeError):
+            continue
+    if len(day_history) >= settings.RISK_AGENT_RUN_CAP_PER_ENGAGEMENT_PER_DAY:
+        raise HTTPException(429, "Per-engagement daily run cap reached.")
+    bridge.require_stage(state, {"draft", "failed", "complete"}, "Only draft or previously failed/completed assessments can be run.")
     if not state["context"].get("confirmed_mcotabds") or not state["documents"]:
         raise HTTPException(400, "Confirm the MCOTABDs and upload financial statements first.")
+    artifacts = bridge.ensure_artifacts(state)
+    required_context_version = int(state.get("required_engagement_context_version", artifacts["engagement_context"]["version"]))
+    current_context_version = int(artifacts["engagement_context"]["version"])
+    if current_context_version != required_context_version:
+        raise HTTPException(409, "Engagement context changed since the last run inputs. Re-open and run again.")
     config = invoke("configuration")
+    allowed_models = settings.risk_agent_allowed_models_list
+    if allowed_models and config.get("model") not in allowed_models:
+        raise HTTPException(400, "Configured model is not pinned for this release. Update allowed model list or configuration version.")
     if not config["knowledge_base"].get("loaded") or not config["key_configured"]:
         raise HTTPException(400, "The firm administrator must configure the knowledge base and LLM API key before running the risk engine.")
     bridge.invalidate_result(state)
+    state["required_engagement_context_version"] = current_context_version
+    if payload.idempotency_key:
+        state["last_run_idempotency_key"] = payload.idempotency_key
+    day_history.append(now.isoformat())
+    state["run_history"] = day_history
+    state["run_initiated_by"] = user.user_id
     state.update(step=6, stage="running", run_started_at=datetime.now(timezone.utc).isoformat())
+    bridge.bump_artifact(state, "a1_draft", "running")
+    bridge.append_event_trail(state, "a1.run.started", {"idempotency_key": payload.idempotency_key})
     response = commit_state(db, engagement, state, payload.revision, user, "agent.risk.started")
     tasks.add_task(bridge.execute_run, engagement_id, payload.revision + 1, user.user_id, user.full_name)
     return response
 
 
 def apply_review(state, payload):
-    if state["stage"] not in {"complete", "approved"}:
-        raise HTTPException(400, "Complete the risk engine before gate review.")
+    bridge.require_stage(state, {"complete", "approved"}, "Complete the risk engine before gate review.")
     originals = {row["key"]: row for row in state["review_rows"]}
     if set(originals) != {row.key for row in payload.rows} or len(payload.rows) != len(originals):
         raise HTTPException(400, "Review must include every generated risk row.")
@@ -311,6 +370,13 @@ def save_review(engagement_id: str, payload: Review, user: User = Depends(get_cu
     if state["stage"] == "approved":
         raise HTTPException(400, "Start a new assessment before changing an approved review.")
     apply_review(state, payload)
+    try:
+        validation = bridge.validate_review_rows_or_raise(state, engagement_id)
+        state["context"]["review_validation"] = validation.to_dict()
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    bridge.bump_artifact(state, "a1_draft", "under_review")
+    bridge.append_event_trail(state, "a1.review.saved", {"rows": len(state["review_rows"])})
     return commit_state(db, engagement, state, payload.revision, user)
 
 
@@ -320,7 +386,28 @@ def approve(engagement_id: str, payload: Review, user: User = Depends(require_ro
     ensure_section_editable(db, engagement_id, "2000")
     if state["stage"] == "approved":
         raise HTTPException(409, "This assessment is already approved.")
+    if settings.RISK_AGENT_REQUIRE_DIFFERENT_APPROVER and state.get("run_initiated_by") and state["run_initiated_by"] == user.user_id:
+        raise HTTPException(403, "Approver must be different from run initiator by policy.")
+    if state.get("quarantine", {}).get("status") == "quarantined":
+        raise HTTPException(409, "This run is quarantined due to failed validation. Re-run before approval.")
+    try:
+        bridge.require_traceability_or_raise(state)
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    original_hash = state["context"].get("a1_payload_hash")
+    if not original_hash:
+        raise HTTPException(409, "Missing immutable payload hash. Re-run risk engine.")
+    recomputed_hash = bridge.canonical_hash(
+        bridge.build_a1_artifact(state["context"], generated_at=state["context"].get("a1_generated_at"))
+    )
+    if original_hash != recomputed_hash:
+        raise HTTPException(409, "Generated output changed after validation. Re-run risk engine.")
     apply_review(state, payload)
+    try:
+        validation = bridge.validate_review_rows_or_raise(state, engagement_id)
+        state["context"]["review_validation"] = validation.to_dict()
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
     final_rows = [{"mcotabd": row["mcotabd"], "assertion": row["assertion"], "risk": row["risk"],
         "ca": " | ".join(filter(str.strip, row["controls"])), "controls": list(filter(str.strip, row["controls"])),
         "sp": " | ".join(filter(str.strip, row["procedures"])), "procedures": list(filter(str.strip, row["procedures"])),
@@ -341,7 +428,12 @@ def approve(engagement_id: str, payload: Review, user: User = Depends(require_ro
     name = f"Risk assessment - {engagement.financial_year} - {count}.json"
     approval = {"approved_by": user.full_name, "approved_by_id": user.user_id,
                 "approved_at": datetime.now(timezone.utc).isoformat(), "wp_id": wp_id, "filename": name}
+    for row in state["review_rows"]:
+        if row.get("decision_text"):
+            state.setdefault("prior_decisions", {})[row["key"]] = {"decision_text": row.get("decision_text"), "status": "draft"}
     state.update(stage="approved", approval=approval)
+    bridge.bump_artifact(state, "a1_draft", "approved")
+    bridge.append_event_trail(state, "a1.approved", {"wp_id": wp_id})
     snapshot = deepcopy(state["context"])
     snapshot.pop("document_paths", None)
     snapshot.update(approval=approval, financials=state["financials"])
@@ -373,3 +465,13 @@ def export(engagement_id: str, user: User = Depends(get_current_user), db: Sessi
 def reset(engagement_id: str, payload: Revision, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     engagement, _ = editable(db, engagement_id, user, payload.revision, allow_approved=True)
     return commit_state(db, engagement, bridge.initial_state(engagement), payload.revision, user, "agent.risk.reset")
+
+
+@router.post(PREFIX + "/send-back")
+def send_back(engagement_id: str, payload: Revision, user: User = Depends(require_roles(*APPROVERS)), db: Session = Depends(get_db)):
+    engagement, state = editable(db, engagement_id, user, payload.revision, allow_approved=False)
+    bridge.require_stage(state, {"complete", "approved"}, "Only complete or approved assessments can be sent back.")
+    state["stage"] = "draft"
+    bridge.bump_artifact(state, "a1_draft", "needs_revision")
+    bridge.append_event_trail(state, "a1.sent_back", {"by": user.user_id})
+    return commit_state(db, engagement, state, payload.revision, user, "agent.risk.sent_back")

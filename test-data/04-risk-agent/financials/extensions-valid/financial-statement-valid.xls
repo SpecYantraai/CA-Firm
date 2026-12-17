@@ -1,0 +1,4 @@
+SYNTHETIC TEST FILE
+Purpose: upload-gate behavior test only
+Label: risk-agent-allowed-extension-xls
+Safety: inert text content, no executable payload
